@@ -72,7 +72,8 @@ daedalus-sdk/                          # module github.com/Daedalusys/daedalus-s
 | `dirs.State` / `dirs.Tx` | `dirs/dirs.go` | state/tx 根路径解析 |
 
 ## CONVENTIONS
-- **注释语言(强制)**:本仓全部 `.go` 源文件、测试文件注释**必须中文**。标识符 / 字符串字面量 / API 协议字段(JSON 键 / HTTP 头 / 系统命令 / URL)保留英文。
+- **注释语言(强制)**:本仓全部 `.go` 源文件、测试文件注释**必须英文**。标识符 / 字符串字面量 / API 协议字段(JSON 键 / HTTP 头 / 系统命令 / URL)保留英文。文档(`.md`)保持中文。
+- **注释取舍尺子**:该留 = why(为什么这么做 / 为什么不能那么做)、证据型 why(实测日期、run id、issue 号、错误原文)、不变量(invariant);该删 = 只写 what(复述代码)、现状陈述、进度痕迹(计划编号 / 轮次 / 阶段)、精确行号引用(`foo.go:123`)、与代码矛盾或相邻文件重复。
 - **金样向量**: `audit/testdata/golden.jsonl` 是哈希链字节级参考;新增序列化模式必须重放,微秒 == 0 的 isoformat 怪癖必须保留。
 - **三点防漂移链**: `policy.toml ↔ policy.Default() ↔ shellpolicy/pathguard 常量` 任何一处修改必须同步更新另外两处,跑 `policy` 包的 drift 测试钉死。
 - **Copilot 冻结副本**: `policy.ts`(在 Daedalusys `plugin/copilot/`)是 shellpolicy 的 TypeScript 冻结副本;改一侧必改另一侧,跨语言契约由 `tests/deno/shellpolicy_contract.test.ts`(在 Daedalusys 根)钉住。
@@ -134,5 +135,5 @@ go test -run TestGolden ./audit/...
 - 新增 `objectmodel.Metadata` 字段 = 在结构末尾追加 + `omitempty` + 既有零值金样字面量不动 + `TestObject_GoldenRoundTrip_FullMetadata` 与 `daedalus-core/internal/controller/types_test.go` 的 `TestObject_EnvelopeBytes_MatchSDK` 两侧同步更新(改一处致另一侧编译失败)。
 - Provider/Slot 架构(daedalus-sdk#2,原 #42):`slot/` `secretprovider/` `memoryprovider/` 已填实契约(语义事实源 `docs/provider-slot.md`);modelprovider/agentprovider/transportprovider 仍为占位,**请勿在这 3 个目录写 Go 代码**。
 - 测试布局: `*_test.go` 随包;`testdata/` 内是金样向量 / 配置文件。
-- SDK 公开面**不豁免** `daedalus-core/AGENTS.md` 的 ANTI-PATTERNS 条款(中文注释 / 零 image 残留 / 审计链经 CLI 等)。
+- SDK 公开面**不豁免** `daedalus-core/AGENTS.md` 的 ANTI-PATTERNS 条款(注释语言 / 零 image 残留 / 审计链经 CLI 等)。
 - 老仓 `Daedalusys/Daedalusys` 已于 2026-09-21 archived,历史 issue 保留可读;新 issue 一律开在本仓。
