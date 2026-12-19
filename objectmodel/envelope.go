@@ -1,9 +1,11 @@
-// Package objectmodel 的信封层:Object 是期望(spec)与观测(status)的统一容器,
-// Resource 声明与 ServiceState 观测都投影进它。
+// Envelope layer of package objectmodel: Object is the unified container for
+// desired state (spec) and observed state (status); both Resource declarations
+// and ServiceState observations project into it.
 //
-// 本文件是信封形状的唯一事实源;daedalus-core 的 controller 契约类型是本包
-// 的别名,不得出现第二份定义。线上契约由 envelope_test.go 金样往返逐字节
-// 锁定(键序 = 字段声明序)。
+// This file is the single source of truth for envelope shape; the controller
+// contract types in daedalus-core alias this package and must not define a
+// second copy. The wire contract is pinned byte-for-byte by golden round trips
+// in envelope_test.go (key order = field declaration order).
 package objectmodel
 
 import (
@@ -13,8 +15,10 @@ import (
 	"time"
 )
 
-// Object 是顶层契约对象:kind + metadata 定位资源,spec 承载期望,status 承载观测。
-// Spec 是 provider 领域的原始 JSON,本包不理解也不校验其内部形态。
+// Object is the top-level contract object: kind + metadata identify the
+// resource, spec carries desired state, and status carries observations. Spec
+// is provider-domain raw JSON; this package neither understands nor validates
+// its internal shape.
 type Object struct {
 	APIVersion string          `json:"api_version"`
 	Kind       Kind            `json:"kind"`
@@ -23,11 +27,13 @@ type Object struct {
 	Status     Status          `json:"status"`
 }
 
-// Metadata 是对象的名字与标签维度。Generation 是期望版本计数,由改动 spec 的
-// 一方递增,观测方回写 Status.ObservedGeneration 与之比对。UID 与 ResourceVersion
-// 是 controller 调和循环可读可填的可选字段:v1 范围 = 字段 + 校验,实际填充
-// 由各 provider 在 set/apply 后回写,BumpGeneration 仅递增 Generation 不动
-// ResourceVersion(后者由版本调和方管理,语义切分)。
+// Metadata holds the object's name and label dimensions. Generation counts
+// desired-state versions: the spec writer increments it and the observer writes
+// back Status.ObservedGeneration for comparison. UID and ResourceVersion are
+// optional fields the controller reconcile loop can read and write; this layer
+// only defines and validates them, while providers populate them after
+// set/apply. BumpGeneration increments only Generation and never
+// ResourceVersion (the latter is managed by the version reconciler).
 type Metadata struct {
 	Name            string            `json:"name"`
 	Labels          map[string]string `json:"labels,omitempty"`
@@ -39,11 +45,12 @@ type Metadata struct {
 	Finalizers      []Finalizer       `json:"finalizers,omitempty"`
 }
 
-// OwnerReference 指向父对象,用于 ownerRef 链构造父子关系与 GC 拓扑。
-// Kind 必须是已定义的封闭枚举之一(校验由 Validate 集中处理);
-// UID 非空时遵循 Metadata.UID 同规则;APIVersion / Controller /
-// BlockOwnerDeletion 沿用 k8s OwnerReference 字段名,但语义对齐 Daedalus 现状
-// —— GC 逻辑不在 v1 范围(归 P4),字段只是"在场 + 可校验"。
+// OwnerReference points to a parent object, used by ownerRef chains to build
+// parent-child relationships and GC topology. Kind must be one of the closed
+// enum values (validation is centralized in Validate); a non-empty UID follows
+// the same rules as Metadata.UID; APIVersion / Controller / BlockOwnerDeletion
+// reuse k8s OwnerReference field names but align semantics with Daedalus:
+// GC logic is out of scope for this layer, so the fields only exist and validate.
 type OwnerReference struct {
 	APIVersion         string `json:"api_version,omitempty"`
 	Kind               Kind   `json:"kind"`
@@ -53,21 +60,23 @@ type OwnerReference struct {
 	BlockOwnerDeletion bool   `json:"block_owner_deletion,omitempty"`
 }
 
-// Finalizer 是延迟删除的钩子名(惯例:反向 DNS + 行为短词,如
-// "daedalus.core/protect")。本层只钉类型与增删查;finalizer 触发 GC 的实际
-// 控制器逻辑归 P4。
+// Finalizer is a delayed-deletion hook name (convention: reverse DNS + short
+// action word, e.g. "daedalus.core/protect"). This layer only defines the type
+// and add/remove/contains helpers; the controller logic that triggers GC from
+// finalizers lives elsewhere.
 type Finalizer string
 
-// Status 是观测态载荷:版本比对 + 条件列表 + provider 原始属性
-// (如 systemctl 键值原文)。
+// Status is the observation payload: version comparison, condition list and
+// provider raw properties (e.g. verbatim systemctl key-value pairs).
 type Status struct {
 	ObservedGeneration int64             `json:"observed_generation"`
 	Conditions         []Condition       `json:"conditions,omitempty"`
 	Properties         map[string]string `json:"properties,omitempty"`
 }
 
-// Condition 是三态条件条目,Status 字段取值为 ConditionTrue/False/Unknown。
-// 本层只钉形态不校验取值,判定归消费方。
+// Condition is a three-state condition entry; Status takes
+// ConditionTrue/False/Unknown. This layer pins shape only and leaves value
+// validation to consumers.
 type Condition struct {
 	Type               string    `json:"type"`
 	Status             string    `json:"status"`
@@ -76,21 +85,23 @@ type Condition struct {
 	LastTransitionTime time.Time `json:"last_transition_time"`
 }
 
-// 条件三态 token(线协议值,首字母大写与布尔语义区分)。
+// Three-state condition tokens (wire values, capitalized to distinguish from boolean semantics).
 const (
 	ConditionTrue    = "True"
 	ConditionFalse   = "False"
 	ConditionUnknown = "Unknown"
 )
 
-// ResourceSpec 是声明投影进 Object.Spec 的形态。DesiredState 的取值词汇归各
-// provider 领域,本包不枚举。
+// ResourceSpec is the shape declaration projected into Object.Spec.
+// DesiredState vocabulary belongs to each provider; this package does not
+// enumerate it.
 type ResourceSpec struct {
 	DesiredState string `json:"desired_state,omitempty"`
 }
 
-// Object 把 manifest 声明投影为信封。Labels/Annotations/Generation 一律留空:
-// 它们由改 spec 的一方填充,声明侧预先造值只会得到无人维护的空格。
+// Object projects a manifest declaration into the envelope.
+// Labels/Annotations/Generation are left empty: the spec writer fills them, and
+// pre-populating them on the declaration side only yields unmaintained blanks.
 func (r Resource) Object() Object {
 	spec, _ := json.Marshal(ResourceSpec{DesiredState: r.DesiredState})
 	return Object{
@@ -100,9 +111,11 @@ func (r Resource) Object() Object {
 	}
 }
 
-// Object 把查询/状态载荷投影为信封:期望进 spec,原始属性与条件进 status。
-// 观测无版本比对来源,ObservedGeneration 留零值待调和方回填。条件与属性都做
-// 拷贝:消费方在信封上写回,不得回灌观测载荷本身。
+// Object projects a query/status payload into the envelope: desired state goes
+// into spec, raw properties and conditions into status. An observation has no
+// version source, so ObservedGeneration stays zero for the reconciler to fill.
+// Both conditions and properties are copied: consumers writing back to the
+// envelope must not mutate the observation payload itself.
 func (s ServiceState) Object() Object {
 	spec, _ := json.Marshal(ResourceSpec{DesiredState: s.DesiredState})
 	return Object{
@@ -116,7 +129,7 @@ func (s ServiceState) Object() Object {
 	}
 }
 
-// GetCondition 按 Type 查找条件条目。
+// GetCondition looks up a condition entry by Type.
 func (s Status) GetCondition(condType string) (Condition, bool) {
 	for _, c := range s.Conditions {
 		if c.Type == condType {
@@ -126,9 +139,10 @@ func (s Status) GetCondition(condType string) (Condition, bool) {
 	return Condition{}, false
 }
 
-// UpsertCondition 按 Type 覆盖写入条件,无同型条目则追加。返回值是"是否发生了
-// 状态转换":同 Status 的重复写回只更新 reason/message,保留原
-// LastTransitionTime —— 转换时刻不得被无变化的轮询伪造。
+// UpsertCondition overwrites the condition by Type, appending when absent. The
+// return value reports whether a state transition occurred: repeated writes of
+// the same Status update only reason/message and keep the original
+// LastTransitionTime — unchanged polling must not forge a transition time.
 func (s *Status) UpsertCondition(c Condition) bool {
 	for i := range s.Conditions {
 		if s.Conditions[i].Type != c.Type {
@@ -146,14 +160,15 @@ func (s *Status) UpsertCondition(c Condition) bool {
 	return true
 }
 
-// Label 读取单个标签值。
+// Label reads a single label value.
 func (m Metadata) Label(key string) (string, bool) {
 	v, ok := m.Labels[key]
 	return v, ok
 }
 
-// MatchLabels 报告标签是否覆盖 sel 的每个键值对;sel 为空恒真。
-// 这是调和循环按标签筛选资源的读侧入口。
+// MatchLabels reports whether the labels cover every key-value pair in sel;
+// an empty sel is always true. This is the read-side entry for the reconcile
+// loop to filter resources by label.
 func (m Metadata) MatchLabels(sel map[string]string) bool {
 	for k, v := range sel {
 		if got, ok := m.Labels[k]; !ok || got != v {
@@ -163,18 +178,21 @@ func (m Metadata) MatchLabels(sel map[string]string) bool {
 	return true
 }
 
-// BumpGeneration 递增期望版本并返回新值。ResourceVersion 由版本调和方管理,
-// 不在本方法动 —— 期望方写 Generation,观测方写 Status.ObservedGeneration 与之
-// 比对;ResourceVersion 是 apiserver 内部单调号,提供者写 spec 时由 provider
-// 自行回填。两者职责切分,BumpGeneration 不得越界。
+// BumpGeneration increments the desired version and returns the new value.
+// ResourceVersion is owned by the version reconciler and untouched here — the
+// desired side writes Generation and the observed side writes
+// Status.ObservedGeneration for comparison; ResourceVersion is the apiserver's
+// internal monotonic number, filled by the provider when writing spec. The
+// responsibilities are split, so BumpGeneration must not cross that line.
 func (m *Metadata) BumpGeneration() int64 {
 	m.Generation++
 	return m.Generation
 }
 
-// SetLabel 写入标签(key 非空;nil map 惰性初始化)。空 key 视为语义错误,直接
-// panic —— label 是 label selector 的输入,空 key 让 MatchLabels 永远命中,
-// 与"通过 label 筛选"的契约冲突,运行时不能容忍。
+// SetLabel writes a label (key must be non-empty; nil map is lazily
+// initialized). An empty key is a semantic error and panics — labels feed label
+// selectors, and an empty key makes MatchLabels always match, violating the
+// filter-by-label contract and intolerable at runtime.
 func (m *Metadata) SetLabel(key, value string) {
 	if key == "" {
 		panic("objectmodel: SetLabel key 不得为空")
@@ -185,9 +203,10 @@ func (m *Metadata) SetLabel(key, value string) {
 	m.Labels[key] = value
 }
 
-// SetAnnotation 写入注解(nil map 惰性初始化)。annotation 不进 label selector,
-// 语义与 label 解耦,空 key 不 panic 但也不写入 —— 与 SetLabel 行为差异固定,
-// 避免两者语义混淆。
+// SetAnnotation writes an annotation (nil map is lazily initialized).
+// Annotations do not feed label selectors and are decoupled from labels; an
+// empty key does not panic but is not written either — intentionally different
+// from SetLabel to keep the two semantics distinct.
 func (m *Metadata) SetAnnotation(key, value string) {
 	if key == "" {
 		return
@@ -198,16 +217,17 @@ func (m *Metadata) SetAnnotation(key, value string) {
 	m.Annotations[key] = value
 }
 
-// HasLabel 报告 key 是否存在(nil Labels 视为无命中,安全)。值接收器与既有
-// Label / MatchLabels 风格对齐(读侧不需指针)。
+// HasLabel reports whether key exists (nil Labels means no match, safely). It
+// uses a value receiver to match Label / MatchLabels (read side needs no pointer).
 func (m Metadata) HasLabel(key string) bool {
 	_, ok := m.Labels[key]
 	return ok
 }
 
-// AddFinalizer 追加 finalizer(已存在返回 false,新增返回 true)。空串视作语义错,
-// 拒绝 —— finalizer 是 controller 钩子契约,空字符串让 GC 永远命中"未保护"
-// 分支,运行时不能容忍。
+// AddFinalizer appends a finalizer (returns false if present, true if added).
+// An empty string is a semantic error and rejected — finalizers are a controller
+// hook contract, and an empty string would make GC always hit the "unprotected"
+// branch, intolerable at runtime.
 func (m *Metadata) AddFinalizer(f Finalizer) bool {
 	if f == "" {
 		return false
@@ -221,7 +241,7 @@ func (m *Metadata) AddFinalizer(f Finalizer) bool {
 	return true
 }
 
-// RemoveFinalizer 移除 finalizer(已存在返回 true,不在返回 false)。
+// RemoveFinalizer removes a finalizer (returns true if present, false if absent).
 func (m *Metadata) RemoveFinalizer(f Finalizer) bool {
 	for i, existing := range m.Finalizers {
 		if existing != f {
@@ -233,7 +253,7 @@ func (m *Metadata) RemoveFinalizer(f Finalizer) bool {
 	return false
 }
 
-// HasFinalizer 报告 finalizer 是否存在。
+// HasFinalizer reports whether the finalizer is present.
 func (m *Metadata) HasFinalizer(f Finalizer) bool {
 	for _, existing := range m.Finalizers {
 		if existing == f {
@@ -243,10 +263,11 @@ func (m *Metadata) HasFinalizer(f Finalizer) bool {
 	return false
 }
 
-// FilterByLabels 返回 metadata 匹配 sel 全部键值对的对象(顺序与入参一致)。
-// sel 空 / nil → 返回全部,语义与 MatchLabels("空选择器恒真")对齐。**返回**的切片
-// 永远是入参的副本(空选择器路径显式 slices.Clone),消费方排序 / 二次筛选不得
-// 回灌原集合。
+// FilterByLabels returns objects whose metadata matches every key-value pair in
+// sel (preserving input order). Empty/nil sel returns all, matching MatchLabels
+// ("empty selector is always true"). The returned slice is always a copy of the
+// input (the empty-selector path explicitly uses slices.Clone), so consumer
+// sorting or re-filtering cannot mutate the original slice.
 func FilterByLabels(objs []Object, sel map[string]string) []Object {
 	if len(objs) == 0 {
 		return []Object{}

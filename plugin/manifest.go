@@ -1,15 +1,18 @@
-// Package plugin 定义 daedalus-plugin 插件格式:manifest schema、zip 打包器与校验器。
+// Package plugin defines the daedalus-plugin format: manifest schema, zip
+// packager and verifier.
 //
-// 本包实现插件容器格式(类比 VSIX 的 extension.vsixmanifest),分三个文件:
-// manifest(schema 与逐条字段校验)、pack(目录 → zip、注入逐条目 sha256)、
-// verify(zip-slip 防护解压 + manifest/checksum/可执行位校验)。
+// It implements the plugin container format (analogous to VSIX's
+// extension.vsixmanifest) in three files: manifest (schema and per-field
+// validation), pack (directory -> zip with per-entry sha256 injection), and
+// verify (zip-slip-safe extraction + manifest/checksum/executable-bit checks).
 //
-// 设计边界:
-//   - permissions 是"请求能力"的声明式字段,校验器只检查其 JSON 形态,
-//     不与 policy.toml 的强制执行值比对;
-//   - resources(Object Model 资源声明)的 schema 单一事实源在 objectmodel 包,
-//     本包只逐条目委托校验,不复制形态规则;
-//   - 完整性仅 sha256,不做签名;不做运行时联网安装。
+// Design boundaries:
+//   - permissions is a declarative capability request; the verifier checks only
+//     its JSON shape and does not compare against policy.toml enforcement values;
+//   - the single source of truth for resources (Object Model resource
+//     declarations) is the objectmodel package; this package delegates
+//     per-entry validation instead of duplicating shape rules;
+//   - integrity is sha256 only, no signatures; no runtime network install.
 package plugin
 
 import (
@@ -23,62 +26,64 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/objectmodel"
 )
 
-// ManifestFileName 是插件清单在包根目录的固定文件名。
+// ManifestFileName is the fixed plugin manifest file name at the package root.
 const ManifestFileName = "daedalus.plugin.json"
 
 const (
 	TypeCopilot    = "copilot"
 	TypeCapability = "capability"
-	TypeController = "controller" // 声明性预留:校验放行即全部语义,runtime 无分支(宿主 type-agnostic)
+	TypeController = "controller" // declarative reservation: validation is the whole semantics, no runtime branch (host is type-agnostic)
 )
 
-// Runtime 枚举值:以 Runtime 值声明,宿主 switch 可直接与 m.Runtime 比较。
+// Runtime enum values: declared as Runtime values so host switch can compare directly with m.Runtime.
 var (
-	RuntimeNative     = Runtime{Name: "native"}     // Go 静态二进制,直接 exec
-	RuntimeDeno       = Runtime{Name: "deno"}       // Deno 脚本,entrypoint 给出 deno run 参数
-	RuntimeController = Runtime{Name: "controller"} // 与 TypeController 配套
+	RuntimeNative     = Runtime{Name: "native"}     // Go static binary, exec directly
+	RuntimeDeno       = Runtime{Name: "deno"}       // Deno script; entrypoint gives deno run arguments
+	RuntimeController = Runtime{Name: "controller"} // pairs with TypeController
 )
 
-// idPattern 是插件 id 的文法:小写字母/数字段,以单个 '.' 分层。
+// idPattern is the plugin id grammar: lowercase alphanumeric segments separated by single '.'.
 var idPattern = regexp.MustCompile(`^[a-z0-9]+(\.[a-z0-9]+)*$`)
 
-// ValidID 报告 s 是否为合法插件 id(文法与 Manifest.Validate 的 id 规则
-// 同源,避免两处各写一份而漂移),宿主用它拒绝 '../' 等路径注入。
+// ValidID reports whether s is a valid plugin id (same grammar as
+// Manifest.Validate's id rule, avoiding drift between two copies); hosts use it
+// to reject path injection such as '../'.
 func ValidID(s string) bool { return idPattern.MatchString(s) }
 
-// semverPattern 是语义化版本 2.0.0 的完整文法(major.minor.patch[-prerelease][+build])。
+// semverPattern is the full SemVer 2.0.0 grammar (major.minor.patch[-prerelease][+build]).
 var semverPattern = regexp.MustCompile(
 	`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)` +
 		`(-((0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)` +
 		`(\.(0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?` +
 		`(\+([0-9a-zA-Z-]+(\.[0-9a-zA-Z-]+)*))?$`)
 
-// apiVersionPattern 是 api_version 的宽松语义化版本校验(major.minor.patch 前缀,
-// 允许可选 v 前缀;不引第三方 semver 库)。
+// apiVersionPattern is a loose semantic-version check for api_version
+// (major.minor.patch prefix with optional v prefix; no third-party semver lib).
 var apiVersionPattern = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+`)
 
-// spdxPattern 是 SPDX 标识的宽松格式校验(字母数字与 .- 组合)。
+// spdxPattern is a loose SPDX identifier check (alphanumerics plus . and -).
 var spdxPattern = regexp.MustCompile(`^[A-Za-z0-9.\-]+$`)
 
-// emailPattern 是 maintainer 邮箱的宽松格式校验(含 @ 与 .)。
+// emailPattern is a loose maintainer email format check (contains @ and .).
 var emailPattern = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
 
-// Permissions 是声明式权限请求(read/write/run 路径与可执行白名单)。
-// 非强制:宿主据此生成 systemd sandbox/Deno 权限标志,本包只校验其形态。
+// Permissions is a declarative permission request (read/write/run paths and an
+// executable allowlist). Non-enforcing: the host derives systemd sandbox/Deno
+// permission flags from it, and this package only validates its shape.
 type Permissions struct {
 	Read  []string `json:"read"`
 	Write []string `json:"write"`
 	Run   []string `json:"run"`
 }
 
-// Runtime 声明插件的运行时:Name 枚举 {deno, native, controller},
-// Version 可选(运行时版本号,如 Deno 2.1.4)。
+// Runtime declares the plugin runtime: Name is one of {deno, native,
+// controller}; Version is optional (runtime version, e.g. Deno 2.1.4).
 type Runtime struct {
 	Name    string `json:"name"`
 	Version string `json:"version,omitempty"`
 }
 
-// String 返回可读形式:仅 Name,或 "Name Version"(Version 非空时)。
+// String returns a readable form: Name alone, or "Name Version" when Version is non-empty.
 func (r Runtime) String() string {
 	if r.Version == "" {
 		return r.Name
@@ -86,8 +91,9 @@ func (r Runtime) String() string {
 	return r.Name + " " + r.Version
 }
 
-// Manifest 对应 daedalus.plugin.json 的完整 schema。
-// Checksums 由打包器自动注入(条目路径 → "sha256:<hex>"),手写清单可省略。
+// Manifest is the complete daedalus.plugin.json schema.
+// Checksums is injected by the packager (entry path -> "sha256:<hex>") and may
+// be omitted from hand-written manifests.
 type Manifest struct {
 	ID          string                  `json:"id"`
 	Name        string                  `json:"name"`
@@ -98,18 +104,19 @@ type Manifest struct {
 	Entrypoint  []string                `json:"entrypoint,omitempty"`
 	Permissions *Permissions            `json:"permissions,omitempty"`
 	Tools       []string                `json:"tools,omitempty"`
-	Resources   []*objectmodel.Resource `json:"resources,omitempty"` // 条目 schema 单一事实源见 objectmodel 包
+	Resources   []*objectmodel.Resource `json:"resources,omitempty"` // entry schema source of truth is the objectmodel package
 	I18N        []string                `json:"i18n,omitempty"`
 	Checksums   map[string]string       `json:"checksums,omitempty"`
-	APIVersion  string                  `json:"api_version"` // 插件格式 schema 版本(semver,必填)
-	License     string                  `json:"license"`     // SPDX 标识(必填)
-	Maintainer  string                  `json:"maintainer"`  // 维护者邮箱(必填)
+	APIVersion  string                  `json:"api_version"` // plugin format schema version (semver, required)
+	License     string                  `json:"license"`     // SPDX identifier (required)
+	Maintainer  string                  `json:"maintainer"`  // maintainer email (required)
 }
 
-// UnmarshalJSON 兼容 runtime 字段两种形态:字符串 "deno" → Runtime{Name},
-// 对象 {"name","version"} → 完整 Runtime。其余字段与 ParseManifest 的
-// DisallowUnknownFields 语义一致——实现 json.Unmarshaler 后外层 Decoder
-// 不再做字段匹配,必须在此自守未知键拒绝。
+// UnmarshalJSON accepts two forms of the runtime field: string "deno" ->
+// Runtime{Name}, or object {"name","version"} -> full Runtime. Other fields
+// keep ParseManifest's DisallowUnknownFields semantics: once json.Unmarshaler
+// is implemented the outer Decoder no longer matches fields, so this method
+// must reject unknown keys itself.
 func (m *Manifest) UnmarshalJSON(data []byte) error {
 	type manifestAlias struct {
 		ID          string                  `json:"id"`
@@ -159,8 +166,9 @@ func (m *Manifest) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ParseManifest 从 JSON 字节解析 manifest:拒绝未知字段(拼写错误的键
-// 必须报错,不能静默丢弃)、拒绝 JSON 尾部垃圾,要求顶层为对象。
+// ParseManifest parses a manifest from JSON bytes: rejects unknown fields
+// (mistyped keys must error rather than be silently dropped) and trailing JSON
+// garbage, and requires a top-level object.
 func ParseManifest(data []byte) (*Manifest, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -174,7 +182,7 @@ func ParseManifest(data []byte) (*Manifest, error) {
 	return &m, nil
 }
 
-// LoadManifestFile 读取并解析磁盘上的 manifest 文件(打包器入口用)。
+// LoadManifestFile reads and parses a manifest file on disk (packager entry).
 func LoadManifestFile(path string) (*Manifest, error) {
 	data, err := readFileLimited(path, MaxManifestSize)
 	if err != nil {
@@ -187,10 +195,11 @@ func LoadManifestFile(path string) (*Manifest, error) {
 	return m, nil
 }
 
-// Validate 逐条执行校验规则,任一不满足即拒绝(fail-closed),所有错误消息
-// 含字段名与原因。覆盖:必填字段格式、executable/checksums 键的相对路径约束、
-// entrypoint/tools 非空元素、resources 逐条目委托 objectmodel.ValidateResource、
-// checksums 值为 "sha256:<64hex>"。
+// Validate applies validation rules one by one and rejects on any failure
+// (fail-closed); every error names the field and reason. Covers required-field
+// formats, relative-path constraints for executable/checksums keys, non-empty
+// entrypoint/tools elements, per-entry resources delegated to
+// objectmodel.ValidateResource, and checksum values of "sha256:<64hex>".
 func (m *Manifest) Validate() error {
 	if m.ID == "" {
 		return fmt.Errorf("字段 id 缺失:必填,如 \"daedalus.copilot\"")
@@ -247,8 +256,9 @@ func (m *Manifest) Validate() error {
 			return fmt.Errorf("字段 tools[%d] 非法:工具名必须是非空字符串", i)
 		}
 	}
-	// 形态规则归 objectmodel 包(单一事实源);错误消息统一带 resources[i]
-	// 字段路径。字段缺席或为空数组时零迭代,旧清单行为不变。
+	// Shape rules live in the objectmodel package (single source of truth);
+	// errors carry the resources[i] field path. Absent or empty arrays iterate
+	// zero times, leaving legacy manifests unchanged.
 	for i, res := range m.Resources {
 		if err := objectmodel.ValidateResource(res); err != nil {
 			return fmt.Errorf("字段 resources[%d] 非法:%w", i, err)
@@ -295,7 +305,7 @@ func (m *Manifest) permissionsRun() []string {
 	return m.Permissions.Run
 }
 
-// validatePermList 校验权限数组元素:非空且不含空字节(声明式字段,只做形态检查)。
+// validatePermList validates permission array elements: non-empty and NUL-free (declarative field, shape check only).
 func validatePermList(field string, list []string) error {
 	for i, p := range list {
 		if p == "" {
@@ -308,8 +318,9 @@ func validatePermList(field string, list []string) error {
 	return nil
 }
 
-// ValidateRelativePath 校验包内相对路径:必填、不得为空字节/'..'/绝对路径。
-// 供 executable、checksums 键与 zip 条目名共用(逐条规则错误消息含字段名)。
+// ValidateRelativePath validates an in-package relative path: required, and
+// free of NUL bytes, '..' segments and absolute paths. Shared by executable,
+// checksums keys and zip entry names; each error names the field.
 func ValidateRelativePath(field, path string) error {
 	if path == "" {
 		return fmt.Errorf("字段 %s 缺失:必填相对路径", field)

@@ -1,7 +1,9 @@
-// Plan 是控制面下发的动作形状,不是被管理资源——故不入 kindRegistry 的
-// 7 类资源枚举,也没有对应 Kind 常量。字段逐字来自 fleet 控制面设计
-// §4.3 决策流;线上键名为 snake_case 契约,一经发布不得改名(控制面与
-// agent 双侧按字面键解析)。本文件只定义形态,不承载调度或分派逻辑。
+// Plan is the shape of an action dispatched by the control plane, not a managed
+// resource — so it is not in kindRegistry's resource enum and has no Kind
+// constant. Fields follow the fleet control-plane design; wire keys are a
+// snake_case contract that must never be renamed once published (both control
+// plane and agent parse keys literally). This file defines shape only and
+// carries no scheduling or dispatch logic.
 package objectmodel
 
 import (
@@ -11,9 +13,10 @@ import (
 	"time"
 )
 
-// RiskClass 是单条 intent 与整批 Plan 的操作风险等级词表(线协议 token，
-// 小写;与 proto/agent/v1 的 RiskClass 枚举同源,仅不含 UNSPECIFIED)。
-// low 允许控制面自动重试 transient 失败;high 任何失败立即暂停待人工裁决。
+// RiskClass is the operation risk vocabulary for a single intent and a whole
+// Plan (lowercase wire tokens; same source as proto/agent/v1 RiskClass, minus
+// UNSPECIFIED). low lets the control plane automatically retry transient
+// failures; high pauses immediately on any failure for human adjudication.
 type RiskClass string
 
 const (
@@ -21,14 +24,15 @@ const (
 	RiskClassHigh RiskClass = "high"
 )
 
-// validRiskClass 报告 r 是否命中风险词表。闭集线性扫描,与 validKind 同款:
-// 词表外的 token 不得被 MaxRisk 当成 low 悄悄降级。
+// validRiskClass reports whether r is in the risk vocabulary. Closed-set linear
+// scan like validKind: tokens outside the vocabulary must not be silently
+// downgraded to low by MaxRisk.
 func validRiskClass(r RiskClass) bool {
 	return r == RiskClassLow || r == RiskClassHigh
 }
 
-// SupportLevel 是节点的分级诚实度(spec §7.2 待拍 #1 人类已拍 a):
-// 走完 best-effort 五件套 = supported,支撑不完整 = experimental。
+// SupportLevel describes node support honesty: completing the full best-effort
+// set is supported, while incomplete support is experimental.
 type SupportLevel string
 
 const (
@@ -40,7 +44,7 @@ func validSupportLevel(l SupportLevel) bool {
 	return l == SupportLevelSupported || l == SupportLevelExperimental
 }
 
-// BatchingStrategy 是控制面把 Plan 切成子批的策略词表(spec §4.3)。
+// BatchingStrategy is the vocabulary for how the control plane slices a Plan into batches.
 type BatchingStrategy string
 
 const (
@@ -57,8 +61,9 @@ func validBatchingStrategy(s BatchingStrategy) bool {
 	return false
 }
 
-// PlanStatus 是 Plan 的收尾三态(VISION 展示面只有这三态)。空值表示尚未
-// 收尾,是调度过程中的合法中间态,不得判非法。
+// PlanStatus is the final state of a Plan (only these three states appear on
+// the VISION surface). An empty value means not yet finalized and is a valid
+// intermediate state during scheduling, not an error.
 type PlanStatus string
 
 const (
@@ -75,23 +80,25 @@ func validPlanStatus(s PlanStatus) bool {
 	return false
 }
 
-// MachineKind 是**节点形态**词表,与资源 Kind 封闭枚举无关:前者的取值来自
-// spec §4.4 的两套部署形态,后者是 objectmodel.go 里被 kindRegistry 守住的 7 类
-// 资源。把 machine.kind 写成 objectmodel.Kind 会让每台机器都过不了 validKind。
+// MachineKind is the node-shape vocabulary, unrelated to the closed resource
+// Kind enum: its values are the two deployment shapes, while Kind is the
+// resource enum guarded by kindRegistry in objectmodel.go. Typing machine.kind
+// as objectmodel.Kind would make every machine fail validKind.
 type MachineKind string
 
 const (
-	MachineKindAtomic MachineKind = "atomic" // daedalus-atomic:自我管理 + 听 Plan(spec 附录 d)
-	MachineKindAgent  MachineKind = "agent"  // daedalus-agent:异构被控
+	MachineKindAtomic MachineKind = "atomic" // daedalus-atomic: self-managing + follows Plan
+	MachineKindAgent  MachineKind = "agent"  // daedalus-agent: heterogeneous managed node
 )
 
-// Valid 报告 k 是否命中节点形态词表。
+// Valid reports whether k is in the node-shape vocabulary.
 func (k MachineKind) Valid() bool {
 	return k == MachineKindAtomic || k == MachineKindAgent
 }
 
-// Intent 是一条下发意图:对某类资源的具名目标施加期望状态。Kind 复用资源
-// 类别封闭枚举(校验走 validKind),Spec 是 provider 领域的原始 JSON。
+// Intent is one dispatched intent: apply a desired state to a named target of
+// a resource category. Kind reuses the closed resource category enum (validated
+// by validKind), and Spec is provider-domain raw JSON.
 type Intent struct {
 	Kind         Kind            `json:"kind"`
 	Target       string          `json:"target"`
@@ -100,25 +107,28 @@ type Intent struct {
 	RiskClass    RiskClass       `json:"risk_class"`
 }
 
-// Machine 是 Plan 的一条执行目标节点。Kind 是节点形态(MachineKind),
-// 不是资源类别;SupportLevel 是控制面对该节点的诚实度标注。
+// Machine is one target node in a Plan. Kind is the node shape (MachineKind),
+// not a resource category; SupportLevel is the control plane's honesty label
+// for that node.
 type Machine struct {
 	MachineID    string       `json:"machine_id"`
 	Kind         MachineKind  `json:"kind"`
 	SupportLevel SupportLevel `json:"support_level"`
 }
 
-// Batching 描述控制面如何把 Plan 切成子批。Size 仅在 strategy=count 时
-// 必须为正;importance / custom 由调度器自行决定批量,Size 可留零。
+// Batching describes how the control plane slices a Plan into batches. Size
+// must be positive only when strategy=count; importance / custom let the
+// scheduler choose batch size, so Size may stay zero.
 type Batching struct {
 	Strategy BatchingStrategy `json:"strategy"`
 	Size     int              `json:"size,omitempty"`
 }
 
-// BlastRadius 是 Plan 的爆炸半径声明。MaxDowntime 用非负纳秒,键恒在
-// (与 controller.Result.requeue_after_ns 同款惯例)。KindBreakdown 的键是
-// intent 的资源 kind,不是 machine kind —— 一个 Plan 里多台机器形态相同却
-// 可能改多类资源,breakdown 统计的是后者。
+// BlastRadius is the Plan's blast-radius declaration. MaxDowntime is
+// non-negative nanoseconds and the key is always present (same convention as
+// controller.Result.requeue_after_ns). KindBreakdown keys are intent resource
+// kinds, not machine kinds: multiple machines of the same shape may change
+// several resource categories, and the breakdown counts the latter.
 type BlastRadius struct {
 	Count         int            `json:"count"`
 	KindBreakdown map[string]int `json:"kind_breakdown,omitempty"`
@@ -126,7 +136,7 @@ type BlastRadius struct {
 	MaxRisk       RiskClass      `json:"max_risk"`
 }
 
-// Plan 是控制面一次下发的动作集合。
+// Plan is the set of actions dispatched by the control plane in one batch.
 type Plan struct {
 	ID          string      `json:"id"`
 	Intents     []Intent    `json:"intents"`
@@ -136,8 +146,9 @@ type Plan struct {
 	Status      PlanStatus  `json:"status,omitempty"`
 }
 
-// MaxRisk 返回 intents 的实际最大风险(序:low < high),遇到 high 短路。
-// 空 Intents 返回 ""——空 intents 由 Validate 拒绝,MaxRisk 不兜底。
+// MaxRisk returns the actual maximum risk across intents (order: low < high),
+// short-circuiting on high. Empty Intents returns "" — Validate rejects empty
+// intents; MaxRisk does not substitute a default.
 func (p Plan) MaxRisk() RiskClass {
 	if len(p.Intents) == 0 {
 		return ""
@@ -150,9 +161,9 @@ func (p Plan) MaxRisk() RiskClass {
 	return RiskClassLow
 }
 
-// Validate 聚合 Plan 全部缺陷一次性返回(fail-closed,与 Resource.Validate /
-// Object.Validate 同风格)。校验次序钉死:
-// ID → Intents → Machines → Batching → BlastRadius → Status。
+// Validate aggregates all Plan defects and returns them at once (fail-closed,
+// same style as Resource.Validate / Object.Validate). Fixed order:
+// ID -> Intents -> Machines -> Batching -> BlastRadius -> Status.
 func (p *Plan) Validate() error {
 	if p == nil {
 		return fmt.Errorf("objectmodel: Plan 缺失:不得为 nil")
@@ -187,8 +198,9 @@ func (p *Plan) Validate() error {
 
 	seenMachines := make(map[string]struct{}, len(p.Machines))
 	for _, m := range p.Machines {
-		// machine_id 是控制面查节点注册表的唯一键,也是 intent_id 的组成段:
-		// 空值让查询落空,重复值让两次下发撞同一个审计键,二者都 fail-closed。
+		// machine_id is the control plane's unique key into the node registry and
+		// part of intent_id: empty makes lookups miss, duplicates collide two
+		// dispatches on the same audit key; both fail closed.
 		switch {
 		case m.MachineID == "":
 			problems = append(problems, `字段 "machines[].machine_id" 缺失:必填`)
@@ -209,8 +221,9 @@ func (p *Plan) Validate() error {
 	if !validBatchingStrategy(p.Batching.Strategy) {
 		problems = append(problems, fmt.Sprintf(`字段 "batching.strategy" 非法:%q 不在批处理策略词表内(count|importance|custom)`, p.Batching.Strategy))
 	}
-	// strategy=count 时批量由 Size 决定:零/负值会让调度器无桶可切,
-	// 其余策略的批量归调度器自决,不校验 Size。
+	// With strategy=count, Size determines batches: zero/negative leaves the
+	// scheduler no bucket to split; other strategies leave batch size to the
+	// scheduler, so Size is not validated.
 	if p.Batching.Strategy == BatchingCount && p.Batching.Size <= 0 {
 		problems = append(problems, `字段 "batching.size" 在 strategy=count 下必须为正`)
 	}
@@ -218,17 +231,18 @@ func (p *Plan) Validate() error {
 	if p.BlastRadius.MaxDowntime < 0 {
 		problems = append(problems, fmt.Sprintf(`字段 "blast_radius.max_downtime_ns" 非法:%d 不得为负`, p.BlastRadius.MaxDowntime))
 	}
-	// max_risk 是派生值(spec §4.3 的等式 Plan.max_risk = max(intents.risk_class)):
-	// 允许声明低于实际的风险,等于让调度器按 low 自动重试高危 Plan。
+	// max_risk is derived (Plan.max_risk = max(intents.risk_class)): allowing a
+	// declared risk below the actual would let the scheduler auto-retry a
+	// high-risk Plan as low.
 	if want := p.MaxRisk(); p.BlastRadius.MaxRisk != want {
 		problems = append(problems, fmt.Sprintf(`字段 "blast_radius.max_risk" 与 intents 实际最大风险不一致(got %q, want %q)`, p.BlastRadius.MaxRisk, want))
 	}
-	// count 是爆炸半径的声明值,必须等于实际执行机器集,二者脱钩会漏报影响面。
+	// count is the declared blast radius and must equal the actual machine set; decoupling them under-reports impact.
 	if want := len(p.Machines); p.BlastRadius.Count != want {
 		problems = append(problems, fmt.Sprintf(`字段 "blast_radius.count" 与 machines 数量不一致(got %d, want %d)`, p.BlastRadius.Count, want))
 	}
 
-	// 空值表示"尚未收尾",是调度过程中的合法中间态;非空必须是收尾三态之一。
+	// Empty means not yet finalized, a valid intermediate state during scheduling; non-empty must be one of the three final states.
 	if p.Status != "" && !validPlanStatus(p.Status) {
 		problems = append(problems, fmt.Sprintf(`字段 "status" 非法:%q 不在 Plan 状态词表内(paused|dirty|complete,空值表示未收尾)`, p.Status))
 	}

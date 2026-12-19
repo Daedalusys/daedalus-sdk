@@ -5,18 +5,19 @@ import (
 	"testing"
 )
 
-// TestResolveSecret_FailClosed_NoPlaintext 是守门测试:
-// 明文 secret(非 secret:// 前缀)必须被 ResolveSecret 直接拒绝。
+// TestResolveSecret_FailClosed_NoPlaintext is a guard test: ResolveSecret must
+// reject plaintext secrets (non secret:// prefixes) directly.
 //
-// 这是本包"明文 secret 永不出现在 audit log"强约束的第一道防线:
-// 任何工具实现(render/apply)在构建 audit args 前必须先经 ResolveSecret
-// 校验,明文输入在此处即返回 error,绝不流入渲染结果或审计参数。
+// This is the first line of defense for the invariant that plaintext secrets
+// never enter audit logs: any tool implementation (render/apply) must validate
+// through ResolveSecret before building audit args, and plaintext errors here
+// and never reaches rendered output or audit arguments.
 func TestResolveSecret_FailClosed_NoPlaintext(t *testing.T) {
 	plaintexts := []string{
 		"password=foo123",
 		"value: secret",
 		"secret",
-		"secret://", // 前缀残缺(无 source/path),同样拒绝
+		"secret://", // truncated prefix (no source/path) is also rejected
 	}
 	for _, ref := range plaintexts {
 		if _, err := ResolveSecret(ref); err == nil {
@@ -25,12 +26,14 @@ func TestResolveSecret_FailClosed_NoPlaintext(t *testing.T) {
 	}
 }
 
-// TestResolveSecret_Happy 验证两种合法源(kwallet / credstore)的 happy path。
+// TestResolveSecret_Happy verifies the happy path for both valid sources
+// (kwallet / credstore).
 //
-// v1 真值获取未接入,因此注入假实现验证引用校验 + 转发逻辑完整可测;
-// 假实现返回确定值,断言 ResolveSecret 原样透传。
+// Value retrieval is not wired in this version, so fake implementations are
+// injected to test reference validation and forwarding; they return fixed
+// values and the test asserts ResolveSecret passes them through unchanged.
 func TestResolveSecret_Happy(t *testing.T) {
-	// 保存原函数缝,测试结束后恢复(避免污染其他测试)。
+	// Save the original function seams and restore them after the test to avoid cross-test pollution.
 	origKwallet, origCredstore := resolveKwallet, resolveCredstore
 	t.Cleanup(func() {
 		resolveKwallet, resolveCredstore = origKwallet, origCredstore
@@ -66,14 +69,14 @@ func TestResolveSecret_Happy(t *testing.T) {
 	}
 }
 
-// TestResolveSecret_UnknownSource 验证未知 source 被拒绝。
+// TestResolveSecret_UnknownSource verifies an unknown source is rejected.
 func TestResolveSecret_UnknownSource(t *testing.T) {
 	if _, err := ResolveSecret("secret://vault/foo"); err == nil {
 		t.Fatal("ResolveSecret 返回 nil 错误,期望未知 source 失败")
 	}
 }
 
-// TestResolveSecret_DotDotPath 验证 path 含 ".." 被拒绝(目录穿越防线)。
+// TestResolveSecret_DotDotPath verifies a path containing ".." is rejected (directory traversal defense).
 func TestResolveSecret_DotDotPath(t *testing.T) {
 	for _, ref := range []string{
 		"secret://kwallet/../etc/shadow",
@@ -85,21 +88,21 @@ func TestResolveSecret_DotDotPath(t *testing.T) {
 	}
 }
 
-// TestResolveSecret_NULPath 验证 path 含空字节被拒绝。
+// TestResolveSecret_NULPath verifies a path containing a NUL byte is rejected.
 func TestResolveSecret_NULPath(t *testing.T) {
 	if _, err := ResolveSecret("secret://kwallet/foo\x00bar"); err == nil {
 		t.Fatal("ResolveSecret 返回 nil 错误,期望 path 含空字节失败")
 	}
 }
 
-// TestResolveSecret_EmptyString 验证空字符串被拒绝(明文检测分支)。
+// TestResolveSecret_EmptyString verifies an empty string is rejected (plaintext detection branch).
 func TestResolveSecret_EmptyString(t *testing.T) {
 	if _, err := ResolveSecret(""); err == nil {
 		t.Fatal("ResolveSecret(\"\") 返回 nil 错误,期望拒绝空串")
 	}
 }
 
-// TestResolveSecret_EmptyPath 验证 secret:// 后有 source 但无 path 被拒绝。
+// TestResolveSecret_EmptyPath verifies a source without a path after secret:// is rejected.
 func TestResolveSecret_EmptyPath(t *testing.T) {
 	for _, ref := range []string{
 		"secret://kwallet/",
@@ -111,11 +114,11 @@ func TestResolveSecret_EmptyPath(t *testing.T) {
 	}
 }
 
-// TestResolveSecret_SourceUnavailable 验证 v1 占位行为:
-// 合法引用但真值获取未接入时,返回 ErrSecretSourceUnavailable(fail-closed,
-// 不静默降级为明文或空值)。
+// TestResolveSecret_SourceUnavailable verifies the placeholder behavior: a
+// valid reference with retrieval not wired returns ErrSecretSourceUnavailable
+// (fail-closed; never silently degrades to plaintext or empty).
 func TestResolveSecret_SourceUnavailable(t *testing.T) {
-	// 不注入假实现,保持默认占位(恒返回 ErrSecretSourceUnavailable)。
+	// Do not inject fakes; keep the default placeholder (always returns ErrSecretSourceUnavailable).
 	if _, err := ResolveSecret("secret://kwallet/kde/nginx/htpasswd"); !errors.Is(err, ErrSecretSourceUnavailable) {
 		t.Errorf("kwallet 占位错误 = %v,期望 ErrSecretSourceUnavailable", err)
 	}

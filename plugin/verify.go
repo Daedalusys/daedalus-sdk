@@ -1,12 +1,14 @@
-// verify.go: daedalus-plugin 包校验器。校验链任一环节失败即整体拒绝:
-// Verify 面向 zip 包、VerifyDir 面向已安装目录,共用第 2-5 步同一核心。
-//  1. (zip) ExtractZip 安全解压 / (目录) collectEntries 安全收集,拒绝
-//     zip-slip、符号链接、zip bomb、特殊文件与路径逃逸;
-//  2. 解析并逐条校验根目录的 daedalus.plugin.json;
-//  3. checksums 存在,且键集合与实际条目集合双向相等;
-//  4. 逐条目 sha256 与 checksums 一致,manifest 按剔除 checksums 的规范化
-//     JSON 自摘要比对;
-//  5. executable 已落盘且带可执行位。
+// verify.go: daedalus-plugin package verifier. Any failure in the chain rejects
+// the whole package. Verify targets zip archives and VerifyDir targets installed
+// directories; both share the same core steps 2-5.
+//  1. (zip) ExtractZip safe extraction / (dir) collectEntries safe collection,
+//     rejecting zip-slip, symlinks, zip bombs, special files and path escapes;
+//  2. parse and validate the root daedalus.plugin.json field by field;
+//  3. checksums exists and its key set equals the actual entry set in both
+//     directions;
+//  4. per-entry sha256 matches checksums, and the manifest matches its
+//     canonical self-digest with checksums removed;
+//  5. executable exists on disk and carries the executable bit.
 package plugin
 
 import (
@@ -18,8 +20,9 @@ import (
 	"path/filepath"
 )
 
-// Verify 校验 zipPath 插件包,安全解压到 destDir(须为空目录),
-// 返回最终 manifest 供调用方打印摘要。
+// Verify verifies the plugin zip at zipPath, safely extracting into destDir
+// (which must be an empty directory), and returns the final manifest for the
+// caller to print a summary.
 func Verify(zipPath, destDir string) (*Manifest, error) {
 	entries, err := ExtractZip(zipPath, destDir)
 	if err != nil {
@@ -28,18 +31,21 @@ func Verify(zipPath, destDir string) (*Manifest, error) {
 	return verifyExtracted(destDir, entries)
 }
 
-// VerifyDir 校验已安装(解压落盘)的插件目录:对目录内全部文件重算 sha256
-// 并与 manifest 的 checksums 比对,与 Verify 共用第 2-5 步校验核心。宿主
-// daedalus-host 的 verify/list 依赖本函数,严禁在宿主侧重复实现摘要比对逻辑。
-// 目录遍历复用打包器的安全收集规则:符号链接、非普通文件、含 '..'/绝对形态
-// 的路径名一律拒绝(已安装目录同样不容许逃逸通道)。
+// VerifyDir verifies an installed (extracted on disk) plugin directory: it
+// recomputes sha256 for every file and compares against the manifest checksums,
+// sharing the core steps 2-5 with Verify. The daedalus-host verify/list path
+// depends on this function and must not reimplement digest comparison on the
+// host side. Directory traversal reuses the packager's safe collection rules:
+// symlinks, non-regular files and path names containing '..' or absolute forms
+// are all rejected (installed directories allow no escape paths either).
 func VerifyDir(dir string) (*Manifest, error) {
 	entries, err := collectEntries(dir)
 	if err != nil {
 		return nil, err
 	}
-	// collectEntries 按设计跳过 manifest 本体;目录校验必须把它算进
-	// "实际条目集合"(checksums 双向相等规则要求 manifest 自身在集合内)。
+	// collectEntries intentionally skips the manifest itself; directory
+	// verification must include it in the actual entry set (the bidirectional
+	// checksum equality rule requires the manifest in the set).
 	manifestPath := filepath.Join(dir, ManifestFileName)
 	fi, err := os.Lstat(manifestPath)
 	if err != nil {
@@ -64,7 +70,7 @@ func VerifyDir(dir string) (*Manifest, error) {
 	return verifyExtracted(dir, extracted)
 }
 
-// verifyExtracted 是 Verify(第 2-5 步)与 VerifyDir 共用的校验核心。
+// verifyExtracted is the shared verification core (steps 2-5) for Verify and VerifyDir.
 func verifyExtracted(destDir string, entries []ExtractedEntry) (*Manifest, error) {
 	hasManifest := false
 	for _, e := range entries {
@@ -101,7 +107,7 @@ func verifyExtracted(destDir string, entries []ExtractedEntry) (*Manifest, error
 	}
 	for name := range m.Checksums {
 		if name == ManifestFileName {
-			continue // 按规范化自摘要单独比对。
+			continue // compared separately via the canonical self-digest.
 		}
 		if _, ok := extracted[name]; !ok {
 			return nil, fmt.Errorf("checksum 多余:摘要声明了条目 %q,但包内不存在该文件", name)
@@ -138,8 +144,8 @@ func verifyExtracted(destDir string, entries []ExtractedEntry) (*Manifest, error
 	return m, nil
 }
 
-// sha256File 以流式方式计算单个文件的 "sha256:<hex>" 摘要,
-// 超过单条目上限(maxEntrySize)即拒绝,不整读进内存。
+// sha256File streams a single file's "sha256:<hex>" digest, rejecting anything
+// above the per-entry limit (maxEntrySize) instead of reading it all into memory.
 func sha256File(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {

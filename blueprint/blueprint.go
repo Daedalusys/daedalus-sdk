@@ -1,8 +1,9 @@
-// Package blueprint 是 daedalus.blueprint 能力插件的基础类型层。
+// Package blueprint holds the base type layer for the daedalus.blueprint
+// capability plugin.
 //
-// 本包只承载插件各工具之间共享的类型定义与蓝图自身的校验逻辑,
-// 不含注册表、secret 引用解析、confirm_token 契约与 MCP 服务器——
-// 它们分别由同目录下的独立文件承载。
+// It carries shared type definitions and blueprint validation itself; the
+// registry, secret reference resolution, confirm_token contract and MCP server
+// live in separate files in this directory.
 package blueprint
 
 import (
@@ -10,26 +11,27 @@ import (
 	"strings"
 )
 
-// Blueprint 是单个蓝图的运行时描述:一段可复用、参数化的配置生成脚本
-// (渲染模板 + 校验 + reload),由 manifest.json 经 New 构造并校验后产生。
+// Blueprint describes one blueprint at runtime: a reusable, parameterized
+// configuration generation script (render template + validate + reload), built
+// and validated from manifest.json via New.
 type Blueprint struct {
-	// ID 是蓝图 id,等于目录名(如 "nginx-vhost")。
+	// ID is the blueprint id and equals the directory name (e.g. "nginx-vhost").
 	ID          string
 	DisplayName string
 	Version     string
 	Description string
 	Category    string
-	// OutputPathTmpl 如 "/etc/nginx/conf.d/{domain}.conf",必须含至少一个
-	// {param} 占位符;渲染时用蓝图参数替换。
+	// OutputPathTmpl, e.g. "/etc/nginx/conf.d/{domain}.conf", must contain at
+	// least one {param} placeholder; rendering substitutes blueprint parameters.
 	OutputPathTmpl string
 	ReloadService  string
-	// RequiredTools 由插件在应用前核对系统内是否齐备。
+	// RequiredTools are verified on the system by the plugin before apply.
 	RequiredTools []string
 }
 
-// BlueprintManifest 是 manifest.json 的反序列化形态。
+// BlueprintManifest is the deserialized form of manifest.json.
 //
-// 字段与蓝图目录下 manifest.json 的 JSON 键一一对应。
+// Fields map one-to-one to the JSON keys of manifest.json in the blueprint directory.
 type BlueprintManifest struct {
 	ID             string   `json:"id"`
 	DisplayName    string   `json:"display_name"`
@@ -41,13 +43,15 @@ type BlueprintManifest struct {
 	RequiredTools  []string `json:"required_tools"`
 }
 
-// ConfirmToken 是 confirm_token 契约的类型(定义见 confirm_token.go 类型别名,
-// 实际承载在 confirmation 包)。
+// ConfirmToken is the type of the confirm_token contract (see the type alias
+// in confirm_token.go; the actual type lives in the confirmation package).
 //
-// 单次有效的确认令牌:apply 前必须由用户提供,与 plan_id 配对校验。
+// A single-use confirmation token: the user must provide it before apply, and
+// it is verified together with plan_id.
 
-// New 从 manifest 构造 Blueprint 并执行校验。RequiredTools 是独立拷贝,防止
-// 调用方后续修改 manifest 影响已构造的实例。
+// New constructs a Blueprint from the manifest and validates it. RequiredTools
+// is copied so later caller mutation of the manifest cannot affect the built
+// instance.
 func New(m *BlueprintManifest) (*Blueprint, error) {
 	b := &Blueprint{
 		ID:             m.ID,
@@ -65,8 +69,9 @@ func New(m *BlueprintManifest) (*Blueprint, error) {
 	return b, nil
 }
 
-// Validate 校验必填字段(ID / Version / RequiredTools 非空)与输出路径模板的
-// 占位符约束(至少一个非空 {param}),任一不满足即拒绝(fail-closed)。
+// Validate checks required fields (non-empty ID / Version / RequiredTools) and
+// the output path template placeholder constraint (at least one non-empty
+// {param}); any violation is rejected (fail-closed).
 func (b *Blueprint) Validate() error {
 	if b == nil {
 		return errors.New("blueprint: 蓝图为空(nil)")
@@ -86,10 +91,12 @@ func (b *Blueprint) Validate() error {
 	return nil
 }
 
-// hasParamPlaceholder 报告路径模板是否含至少一个非空 {param} 占位符。
+// hasParamPlaceholder reports whether the path template contains at least one
+// non-empty {param} placeholder.
 //
-// 形如 "{domain}" 或 "{domain}.conf" 均命中;空占位符 "{}" 视为无效
-// (无参数名可替换),"{" 后无 "}" 或模板为空则视为不含。
+// "{domain}" and "{domain}.conf" both match; the empty placeholder "{}" is
+// invalid (no parameter name to substitute), and a "{" with no "}" or an empty
+// template is treated as absent.
 func hasParamPlaceholder(tmpl string) bool {
 	for i := 0; i < len(tmpl); i++ {
 		if tmpl[i] != '{' {

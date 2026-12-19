@@ -1,5 +1,6 @@
-// 校验逻辑独立成文件:envelope.go 装类型与构造/查询方法,validate.go 装
-// Validate 方法,二者互不交叉引用,改一处不需扫另一处。
+// Validation lives in its own file: envelope.go holds types and
+// construction/query methods, validate.go holds Validate methods; they do not
+// cross-reference, so changing one does not require scanning the other.
 package objectmodel
 
 import (
@@ -9,10 +10,10 @@ import (
 	"unicode"
 )
 
-// uidMaxLen 与 k8s apiserver 同:留连接空间(多个 UID 拼成路径不超 unix NAME_MAX)。
+// uidMaxLen matches the k8s apiserver: leaves room for joining UIDs into a path within unix NAME_MAX.
 const uidMaxLen = 253
 
-// 控制字符检测:0x00–0x1f 与 0x7f。
+// Control-character detection: 0x00-0x1f and 0x7f.
 func hasControlChar(s string) bool {
 	for _, r := range s {
 		if r == 0x7f || unicode.IsControl(r) {
@@ -22,7 +23,7 @@ func hasControlChar(s string) bool {
 	return false
 }
 
-// Validate 聚合 Metadata 全部缺陷一次性返回(fail-closed,与 Resource.Validate 风格一致)。
+// Validate aggregates all Metadata defects and returns them at once (fail-closed, same style as Resource.Validate).
 func (m Metadata) Validate() error {
 	var problems []string
 
@@ -106,8 +107,9 @@ func (m Metadata) Validate() error {
 	return nil
 }
 
-// Validate 聚合 Object 全部缺陷一次性返回。顺序:Kind → Metadata → Spec。
-// Spec 走 json.Valid 空字符串视为合法(零值形态);非空但非合法 JSON 即拒。
+// Validate aggregates all Object defects and returns them at once. Order:
+// Kind -> Metadata -> Spec. Spec uses json.Valid: empty is valid (zero-value
+// form), non-empty invalid JSON is rejected.
 func (o Object) Validate() error {
 	var problems []string
 

@@ -8,7 +8,7 @@ import (
 	"testing/fstest"
 )
 
-// fakeManifest 生成测试用完整 manifest.json 内容(id 与目录名一致的合法清单)。
+// fakeManifest builds complete test manifest.json content (valid id matching the directory name).
 func fakeManifest(id, version, tmpl string, tools []string) string {
 	return `{
   "id": "` + id + `",
@@ -22,14 +22,14 @@ func fakeManifest(id, version, tmpl string, tools []string) string {
 }`
 }
 
-// fakeDir 构造 MapFS 里的一个蓝图目录条目(dir 占位 + manifest 文件)。
+// fakeDir adds a blueprint directory entry to MapFS (dir marker + manifest file).
 func fakeDir(mfs *fstest.MapFS, name string, manifest string) {
 	(*mfs)[name+"/."] = &fstest.MapFile{Mode: fs.ModeDir}
 	(*mfs)[name+"/manifest.json"] = &fstest.MapFile{Data: []byte(manifest)}
 }
 
-// TestRegistry_Load_Happy 验证从 MapFS 加载 3 个合法蓝图:
-// 返回全部 3 个,且按 manifest id 字典序排序(顺序稳定)。
+// TestRegistry_Load_Happy verifies loading 3 valid blueprints from MapFS returns
+// all 3 sorted lexicographically by manifest id (stable order).
 func TestRegistry_Load_Happy(t *testing.T) {
 	mfs := fstest.MapFS{}
 	fakeDir(&mfs, "charlie", fakeManifest("charlie", "1.0.0", "/etc/c/{x}.conf", []string{"c", "systemctl"}))
@@ -43,7 +43,7 @@ func TestRegistry_Load_Happy(t *testing.T) {
 	if len(bs) != 3 {
 		t.Fatalf("加载蓝图数 = %d,期望 3", len(bs))
 	}
-	// MapFS 底层是 map,迭代顺序随机;断言返回顺序必须按 id 字典序稳定。
+	// MapFS is backed by a map with random iteration order; assert the returned order is stable by id.
 	got := []string{bs[0].ID, bs[1].ID, bs[2].ID}
 	want := []string{"alpha", "bravo", "charlie"}
 	for i := range want {
@@ -53,7 +53,7 @@ func TestRegistry_Load_Happy(t *testing.T) {
 	}
 }
 
-// TestRegistry_Load_SkipsPlainFiles 验证根下的普通文件被跳过(不是蓝图目录)。
+// TestRegistry_Load_SkipsPlainFiles verifies regular files at the root are skipped (not blueprint directories).
 func TestRegistry_Load_SkipsPlainFiles(t *testing.T) {
 	mfs := fstest.MapFS{}
 	mfs["README.md"] = &fstest.MapFile{Data: []byte("not a blueprint")}
@@ -68,58 +68,59 @@ func TestRegistry_Load_SkipsPlainFiles(t *testing.T) {
 	}
 }
 
-// TestRegistry_Load_MissingManifest 验证某目录缺 manifest.json → 整体 error。
+// TestRegistry_Load_MissingManifest verifies a directory missing manifest.json returns an overall error.
 func TestRegistry_Load_MissingManifest(t *testing.T) {
 	mfs := fstest.MapFS{}
 	fakeDir(&mfs, "alpha", fakeManifest("alpha", "1.0.0", "/etc/a/{x}.conf", []string{"a"}))
-	mfs["broken/."] = &fstest.MapFile{Mode: fs.ModeDir} // 目录存在但无 manifest.json
+	mfs["broken/."] = &fstest.MapFile{Mode: fs.ModeDir} // directory exists without manifest.json
 
 	if _, err := Load(mfs); err == nil {
 		t.Fatal("Load 返回 nil 错误,期望因缺 manifest.json 失败")
 	}
 }
 
-// TestRegistry_Load_InvalidManifest 验证 manifest.json 为非法 JSON → 整体 error。
+// TestRegistry_Load_InvalidManifest verifies invalid manifest.json JSON returns an overall error.
 func TestRegistry_Load_InvalidManifest(t *testing.T) {
 	mfs := fstest.MapFS{}
 	fakeDir(&mfs, "alpha", fakeManifest("alpha", "1.0.0", "/etc/a/{x}.conf", []string{"a"}))
-	fakeDir(&mfs, "broken", `{"id": `) // 截断的 JSON
+	fakeDir(&mfs, "broken", `{"id": `) // truncated JSON
 
 	if _, err := Load(mfs); err == nil {
 		t.Fatal("Load 返回 nil 错误,期望因非法 JSON 失败")
 	}
 }
 
-// TestRegistry_Load_InvalidBlueprint 验证 manifest 合法但字段非法(如空版本,
-// id 与目录名一致、绕过一致性检查) → 整体 error(New 校验路径)。
+// TestRegistry_Load_InvalidBlueprint verifies a valid manifest with invalid
+// fields (e.g. empty version, id matching directory name so the consistency
+// check passes) returns an overall error via New validation.
 func TestRegistry_Load_InvalidBlueprint(t *testing.T) {
 	mfs := fstest.MapFS{}
 	fakeDir(&mfs, "alpha", fakeManifest("alpha", "1.0.0", "/etc/a/{x}.conf", []string{"a"}))
-	fakeDir(&mfs, "bad", fakeManifest("bad", "", "/etc/b/{x}.conf", []string{"b"})) // 空 version
+	fakeDir(&mfs, "bad", fakeManifest("bad", "", "/etc/b/{x}.conf", []string{"b"})) // empty version
 
 	if _, err := Load(mfs); err == nil {
 		t.Fatal("Load 返回 nil 错误,期望因蓝图校验失败")
 	}
 }
 
-// TestRegistry_Load_DirNameMismatch 验证目录名与 manifest id 不一致 → 整体 error
-// (一致性校验,MUST DO)。
+// TestRegistry_Load_DirNameMismatch verifies directory name != manifest id
+// returns an overall error (consistency check).
 func TestRegistry_Load_DirNameMismatch(t *testing.T) {
 	mfs := fstest.MapFS{}
-	fakeDir(&mfs, "alpha", fakeManifest("beta", "1.0.0", "/etc/b/{x}.conf", []string{"b"})) // 目录 alpha,id beta
+	fakeDir(&mfs, "alpha", fakeManifest("beta", "1.0.0", "/etc/b/{x}.conf", []string{"b"})) // directory alpha, id beta
 
 	if _, err := Load(mfs); err == nil {
 		t.Fatal("Load 返回 nil 错误,期望因目录名与 id 不一致失败")
 	}
 }
 
-// TestRegistry_Load_AggregatesAllProblems 验证多蓝图同时损坏时,缺陷全部聚合
-// 进同一个错误(而非只报第一个),与 internal/policy 的 fail-closed 同风格。
+// TestRegistry_Load_AggregatesAllProblems verifies multiple broken blueprints all
+// aggregate into one error (not just the first), matching fail-closed policy.
 func TestRegistry_Load_AggregatesAllProblems(t *testing.T) {
 	mfs := fstest.MapFS{}
-	mfs["bad-a/."] = &fstest.MapFile{Mode: fs.ModeDir}                                  // 缺 manifest
-	fakeDir(&mfs, "bad-b", `{invalid`)                                                  // 非法 JSON
-	fakeDir(&mfs, "bad-c", fakeManifest("bad-c", "", "/etc/c/{x}.conf", []string{"c"})) // 空 version
+	mfs["bad-a/."] = &fstest.MapFile{Mode: fs.ModeDir}                                  // missing manifest
+	fakeDir(&mfs, "bad-b", `{invalid`)                                                  // invalid JSON
+	fakeDir(&mfs, "bad-c", fakeManifest("bad-c", "", "/etc/c/{x}.conf", []string{"c"})) // empty version
 
 	_, err := Load(mfs)
 	if err == nil {
@@ -132,10 +133,10 @@ func TestRegistry_Load_AggregatesAllProblems(t *testing.T) {
 	}
 }
 
-// TestRegistry_MustLoad_Panic 验证 MustLoad 在加载失败时 panic。
+// TestRegistry_MustLoad_Panic verifies MustLoad panics on load failure.
 func TestRegistry_MustLoad_Panic(t *testing.T) {
 	mfs := fstest.MapFS{}
-	mfs["broken/."] = &fstest.MapFile{Mode: fs.ModeDir} // 无 manifest.json → 失败
+	mfs["broken/."] = &fstest.MapFile{Mode: fs.ModeDir} // no manifest.json -> failure
 
 	defer func() {
 		if r := recover(); r == nil {
@@ -145,23 +146,26 @@ func TestRegistry_MustLoad_Panic(t *testing.T) {
 	MustLoad(mfs)
 }
 
-// TestRegistry_MustLoad_Happy 验证 MustLoad 成功时正常返回(不 panic)。
+// TestRegistry_MustLoad_Happy verifies MustLoad returns normally on success (no panic).
 func TestRegistry_MustLoad_Happy(t *testing.T) {
 	mfs := fstest.MapFS{}
 	fakeDir(&mfs, "alpha", fakeManifest("alpha", "1.0.0", "/etc/a/{x}.conf", []string{"a"}))
 
-	bs := MustLoad(mfs) // panic 会直接 fail 本测试
+	bs := MustLoad(mfs) // a panic fails this test directly
 	if len(bs) != 1 || bs[0].ID != "alpha" {
 		t.Fatalf("MustLoad 结果 = %v,期望仅 alpha", bs)
 	}
 }
 
-// TestRegistry_Load_RealBlueprints 用真实蓝图数据做集成测试。
+// TestRegistry_Load_RealBlueprints runs an integration test against real
+// blueprint data.
 //
-// 相对路径 ../../daedalus-plugins/blueprint/blueprints 从本包目录
-// (daedalus-sdk/blueprint,go test 的 cwd 即包目录)上溯到平级插件仓里的
-// 真实蓝图目录。SDK 单仓 clone 里该目录不存在(蓝图数据与 //go:embed 都在
-// daedalus-plugins/blueprint/cmd/daedalus-blueprint),此时 Skip 而非失败。
+// The relative path ../../daedalus-plugins/blueprint/blueprints goes up from
+// this package directory (daedalus-sdk/blueprint, go test's cwd) to the real
+// blueprint directory in the sibling plugin repo. In a standalone SDK clone the
+// directory is absent (blueprint data and //go:embed live in
+// daedalus-plugins/blueprint/cmd/daedalus-blueprint), so the test skips
+// instead of failing.
 func TestRegistry_Load_RealBlueprints(t *testing.T) {
 	const dir = "../../daedalus-plugins/blueprint/blueprints"
 	if _, err := os.Stat(dir); err != nil {
@@ -174,7 +178,7 @@ func TestRegistry_Load_RealBlueprints(t *testing.T) {
 	if len(bs) != 6 {
 		t.Fatalf("真实蓝图数 = %d,期望 6", len(bs))
 	}
-	// 6 个真实蓝图按 id 字典序齐全,且与下方夹具的期望顺序一致。
+	// All 6 real blueprints appear in id lexicographic order matching the expected order below.
 	wantIDs := []string{
 		"haproxy-backend", "nginx-reverse-proxy", "nginx-vhost",
 		"postgres-db", "postgres-user", "redis-acl",

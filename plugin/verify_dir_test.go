@@ -1,6 +1,6 @@
-// VerifyDir(已安装插件目录校验)的测试:宿主 daedalus-host 的
-// verify/list 依赖它与 Verify 共用同一校验核心,本文件锁定
-// "安装目录被篡改必须被拒绝"的交接约束。
+// Tests for VerifyDir (installed plugin directory verification): the host's
+// verify/list depends on it sharing the verification core with Verify, and this
+// file locks that a tampered install directory must be rejected.
 package plugin
 
 import (
@@ -10,8 +10,9 @@ import (
 	"testing"
 )
 
-// installPlugin 走完整的构建期安装链:源目录 → Pack 成 zip → ExtractZip
-// 解压到安装目录,返回安装目录路径(即镜像内 /opt/daedalus/plugins/<id>/ 的等价物)。
+// installPlugin runs the full build-time install chain: source directory ->
+// Pack into a zip -> ExtractZip into the install directory, returning the
+// install directory path (the equivalent of /opt/daedalus/plugins/<id>/ in the image).
 func installPlugin(t *testing.T, srcDir string) string {
 	t.Helper()
 	zipPath := filepath.Join(t.TempDir(), "plugin.daedalus")
@@ -29,14 +30,14 @@ func installPlugin(t *testing.T, srcDir string) string {
 }
 
 func TestVerifyDir_RoundTrip(t *testing.T) {
-	// Given: 一个经打包器正常安装的插件目录。
+	// Given: a plugin directory normally installed by the packager.
 	src := writeMinimalPlugin(t, "")
 	dest := installPlugin(t, src)
 
-	// When: 对安装目录执行 VerifyDir。
+	// When: run VerifyDir on the install directory.
 	m, err := VerifyDir(dest)
 
-	// Then: 校验通过且返回 manifest 字段完整。
+	// Then: verification passes and the returned manifest is complete.
 	if err != nil {
 		t.Fatalf("VerifyDir 应通过: %v", err)
 	}
@@ -52,7 +53,7 @@ func TestVerifyDir_Rejections(t *testing.T) {
 		wantSub string
 	}{
 		{
-			// 篡改文件字节:与 zip 校验同口径的 "checksum 不匹配"。
+			// Tampered file bytes: same checksum-mismatch error as zip verification.
 			name: "file_tampered",
 			tamper: func(t *testing.T, dest string) {
 				writeFileAt(t, filepath.Join(dest, "share", "notes.txt"), []byte("evil\n"), 0o644)
@@ -60,7 +61,7 @@ func TestVerifyDir_Rejections(t *testing.T) {
 			wantSub: "checksum 不匹配",
 		},
 		{
-			// 注入额外文件:有文件无摘要 → 拒绝(不许放宽)。
+			// Injected extra file: file without digest -> reject (no relaxation).
 			name: "extra_file",
 			tamper: func(t *testing.T, dest string) {
 				writeFileAt(t, filepath.Join(dest, "inject.sh"), []byte("#!/bin/sh\n"), 0o755)
@@ -68,7 +69,7 @@ func TestVerifyDir_Rejections(t *testing.T) {
 			wantSub: "checksum 缺失",
 		},
 		{
-			// 删除文件:有摘要无文件 → 同样拒绝。
+			// Removed file: digest without file -> also rejected.
 			name: "file_removed",
 			tamper: func(t *testing.T, dest string) {
 				if err := os.Remove(filepath.Join(dest, "share", "notes.txt")); err != nil {
@@ -78,7 +79,7 @@ func TestVerifyDir_Rejections(t *testing.T) {
 			wantSub: "checksum 多余",
 		},
 		{
-			// 可执行位丢失:mode&0o111 判定与 zip 侧一致。
+			// Lost executable bit: mode&0o111 check matches the zip side.
 			name: "exec_bit_lost",
 			tamper: func(t *testing.T, dest string) {
 				if err := os.Chmod(filepath.Join(dest, "bin", "main"), 0o644); err != nil {
@@ -88,7 +89,7 @@ func TestVerifyDir_Rejections(t *testing.T) {
 			wantSub: "缺少可执行位",
 		},
 		{
-			// 目录内植入符号链接:已安装目录同样不容许逃逸通道。
+			// Symlink planted in the directory: installed directories allow no escape path either.
 			name: "symlink_injected",
 			tamper: func(t *testing.T, dest string) {
 				if err := os.Symlink("/etc/passwd", filepath.Join(dest, "escape")); err != nil {
@@ -98,14 +99,14 @@ func TestVerifyDir_Rejections(t *testing.T) {
 			wantSub: "符号链接",
 		},
 		{
-			// manifest 被改写(去掉 checksums 注入痕迹):规范化自摘要必须失败。
+			// Rewritten manifest (without injected checksums): canonical self-digest must fail.
 			name: "manifest_rewritten",
 			tamper: func(t *testing.T, dest string) {
 				manifest := filepath.Join(dest, ManifestFileName)
 				m := validManifest()
 				m.Executable = "bin/main"
-				// 安装后的 manifest 是只读 0444(打包器落盘模式),
-				// 篡改者(或构建事故)得先拿到写权限才改得动。
+				// The installed manifest is read-only 0444 (packager mode),
+				// so a tamperer (or build accident) must gain write permission first.
 				if err := os.Chmod(manifest, 0o644); err != nil {
 					t.Fatal(err)
 				}
@@ -132,7 +133,7 @@ func TestVerifyDir_Rejections(t *testing.T) {
 }
 
 func TestVerifyDir_MissingDir(t *testing.T) {
-	// Given: 目录根本不存在(宿主传入畸形 id 时的兜底路径)。
+	// Given: the directory does not exist at all (fallback path when the host passes a malformed id).
 	_, err := VerifyDir(filepath.Join(t.TempDir(), "nope"))
 	if err == nil || !strings.Contains(err.Error(), "不存在") {
 		t.Fatalf("应报目录不存在,实得: %v", err)

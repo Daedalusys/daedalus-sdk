@@ -1,5 +1,6 @@
-// 注册表实现:嵌入式蓝图注册表。Load 从注入的 fs.FS 加载(测试注
-// fstest.MapFS,生产注 embed.FS;embed 指令归 blueprints_embed.go)。
+// Registry implementation: an embedded blueprint registry. Load reads from an
+// injected fs.FS (tests inject fstest.MapFS, production injects embed.FS; the
+// embed directive lives in blueprints_embed.go).
 package blueprint
 
 import (
@@ -13,10 +14,13 @@ import (
 
 const manifestFileName = "manifest.json"
 
-// Load 从 dirFS 根下的目录加载全部蓝图:每个子目录 <name> 读 <name>/manifest.json
-// 并校验目录名 == manifest id,再经 New 构造 + 校验;非目录条目跳过。fail-closed:
-// 任一目录缺失/损坏 manifest、id 不一致或校验失败,都聚合进同一个错误一次性返回,
-// 绝不返回部分加载的注册表。返回切片按 manifest id 字典序排序。
+// Load loads all blueprints from directories under dirFS root: for each
+// subdirectory <name> it reads <name>/manifest.json, verifies directory name ==
+// manifest id, then constructs and validates via New; non-directory entries are
+// skipped. Fail-closed: a missing/corrupt manifest, id mismatch or validation
+// failure in any directory is aggregated into one error and nothing is
+// returned — never a partially loaded registry. The returned slice is sorted by
+// manifest id.
 func Load(dirFS fs.FS) ([]*Blueprint, error) {
 	entries, err := fs.ReadDir(dirFS, ".")
 	if err != nil {
@@ -27,7 +31,7 @@ func Load(dirFS fs.FS) ([]*Blueprint, error) {
 	blueprints := make([]*Blueprint, 0, len(entries))
 	for _, e := range entries {
 		if !e.IsDir() {
-			continue // 根下普通文件不是蓝图目录
+			continue // regular files at the root are not blueprint directories
 		}
 		name := e.Name()
 		b, err := loadOne(dirFS, name)
@@ -67,8 +71,10 @@ func loadOne(dirFS fs.FS, name string) (*Blueprint, error) {
 	return b, nil
 }
 
-// MustLoad 是 Load 的 panic 形态,供 cmd 侧 init 调用。蓝图是构建期嵌入的静态
-// 资源,运行时加载失败属不可恢复的初始化事故,panic 比静默降级更能暴露故障。
+// MustLoad is the panicking form of Load for cmd init. Blueprints are static
+// build-time embedded assets, so a runtime load failure is an unrecoverable
+// initialization incident; panicking exposes the fault better than silent
+// degradation.
 func MustLoad(dirFS fs.FS) []*Blueprint {
 	bs, err := Load(dirFS)
 	if err != nil {

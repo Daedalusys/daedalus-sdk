@@ -1,9 +1,9 @@
 package objectmodel
 
-// 本文件是 objectmodel 包的表驱动测试:
-// 覆盖 Kind 枚举全集、Resource.Validate 的每个接受/拒绝分支、
-// ValidateResource 的 nil 入口,以及 Resource/ServiceState 的
-// JSON 键名契约(供消费方锁定序列化形态)。
+// Table-driven tests for package objectmodel: cover the full Kind enum,
+// every accept/reject branch of Resource.Validate, the nil entry of
+// ValidateResource, and the JSON key contracts of Resource/ServiceState (so
+// consumers lock the serialized shape).
 
 import (
 	"encoding/json"
@@ -15,9 +15,10 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/policy"
 )
 
-// TestResource_Validate 证明合法 Resource(八个已定义 Kind × 干净 Name)
-// 全部通过校验;空 DesiredState 与通配 "*" Name 亦属合法
-// (daedalus.service 清单声明 resources: [{kind: service, name: "*"}])。
+// TestResource_Validate proves valid Resources (all eight defined Kinds with a
+// clean Name) pass validation; empty DesiredState and wildcard "*" Name are
+// also valid (the daedalus.service manifest declares resources: [{kind:
+// service, name: "*"}]).
 func TestResource_Validate(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -45,15 +46,15 @@ func TestResource_Validate(t *testing.T) {
 	}
 }
 
-// TestResource_Validate_Rejects 覆盖全部拒绝分支:
-// 空 Kind、未知 Kind、空 Name、Name 含空字节、Name 含 '/'、Name 含 "..";
-// 并证明多个缺陷聚合进同一条错误(镜像 internal/policy 的聚合风格)。
+// TestResource_Validate_Rejects covers all rejection branches: empty Kind,
+// unknown Kind, empty Name, Name containing NUL, '/', or ".."; also proves
+// multiple defects aggregate into one error (mirroring policy aggregation).
 func TestResource_Validate_Rejects(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name    string
 		res     Resource
-		wantSub string // 错误消息必须点名的字段
+		wantSub string // field the error must name
 	}{
 		{"空 Kind", Resource{Name: "a"}, "kind"},
 		{"未知 Kind", Resource{Kind: Kind("machine"), Name: "a"}, "kind"},
@@ -78,8 +79,8 @@ func TestResource_Validate_Rejects(t *testing.T) {
 	}
 }
 
-// TestResource_Validate_Aggregates 证明空 Kind + 空 Name + 含 '/' 的 Name
-// 三个缺陷一次性全部列出(聚合错误,非首错即返)。
+// TestResource_Validate_Aggregates proves empty Kind + invalid Name defects are
+// all listed at once (aggregated error, not first-error return).
 func TestResource_Validate_Aggregates(t *testing.T) {
 	t.Parallel()
 	res := Resource{Kind: Kind("nope"), Name: "a/b"}
@@ -95,8 +96,8 @@ func TestResource_Validate_Aggregates(t *testing.T) {
 	}
 }
 
-// TestKind_Values 锁定八个常量的字面量值为小写形式(线协议契约:
-// manifest JSON 与 policy.toml enabled_kinds 都用这些小写 token)。
+// TestKind_Values locks the eight constants to lowercase literal values (wire
+// contract: manifest JSON and policy.toml enabled_kinds both use lowercase tokens).
 func TestKind_Values(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -126,15 +127,15 @@ func TestKind_Values(t *testing.T) {
 			t.Errorf("AllKinds 缺 %q", tc.got)
 		}
 	}
-	// 返回值必须是副本:调用方改动不得污染注册表。
+	// The return value must be a copy: caller mutation must not pollute the registry.
 	all[0] = Kind("tampered")
 	if AllKinds()[0] != KindService {
 		t.Error("AllKinds 返回了内部切片的别名")
 	}
 }
 
-// TestValidateResource_Nil 证明 nil 条目被拒(清单数组
-// 允许 JSON null,解出 nil 指针必须在入口挡下)。
+// TestValidateResource_Nil proves nil entries are rejected (manifest arrays
+// may contain JSON null; a decoded nil pointer must be blocked at the entry).
 func TestValidateResource_Nil(t *testing.T) {
 	t.Parallel()
 	if err := ValidateResource(nil); err == nil {
@@ -142,8 +143,8 @@ func TestValidateResource_Nil(t *testing.T) {
 	}
 }
 
-// TestResource_JSONRoundTrip 锁定 Resource 的 JSON 键契约
-// (kind / name / desired_state),manifest 解析依赖它。
+// TestResource_JSONRoundTrip locks Resource's JSON key contract
+// (kind / name / desired_state), on which manifest parsing depends.
 func TestResource_JSONRoundTrip(t *testing.T) {
 	t.Parallel()
 	raw := `{"kind":"service","name":"*","desired_state":"active"}`
@@ -163,10 +164,9 @@ func TestResource_JSONRoundTrip(t *testing.T) {
 	}
 }
 
-// TestServiceState_JSONContract 锁定 ServiceState 的四键序列化契约
-// (kind / name / desired_state / properties),
-// 与状态载荷按此形态落盘/上线(Properties 键
-// 为 systemctl 属性名原文)。
+// TestServiceState_JSONContract locks ServiceState's four-key serialization
+// contract (kind / name / desired_state / properties) used for persisted and
+// wire status payloads (Properties keys are verbatim systemctl property names).
 func TestServiceState_JSONContract(t *testing.T) {
 	t.Parallel()
 	st := ServiceState{
@@ -194,67 +194,71 @@ func TestServiceState_JSONContract(t *testing.T) {
 	}
 }
 
-// ===== 三点对象模型漂移钉 =====
+// ===== Three-point object-model drift pin =====
 //
-// TestObjectModel_Drift 断言三点锁:
-//  (a) policy.Default().ObjectModel.EnabledKinds 的每个取值必须是
-//      objectmodel 常量集(AllKinds())中的合法 Kind;
-//  (b) 仓库真实 shared/policy.toml 经 policy.Load 解出的 enabled_kinds
-//      同样逐项合法,且与 Default() 集合相等(零漂移);
-//  (c) 金丝雀:冻结字面量 []string{"service", "package"} 必须与两点集合精确相等——
-//      任何一侧改动(常量值、Default()、policy.toml)都会点亮金丝雀,
-//      未来激活新 kind 必须显式更新本测试(刻意的高摩擦设计,
-//      与 shellpolicy 三点防漂移链同构,见 AGENTS.md CONVENTIONS)。
+// TestObjectModel_Drift asserts three locks:
+//  (a) every value in policy.Default().ObjectModel.EnabledKinds must be a valid
+//      Kind in the objectmodel constant set (AllKinds());
+//  (b) enabled_kinds decoded by policy.Load from the real policy.toml is also
+//      valid item by item and equals Default()'s set (zero drift);
+//  (c) canary: the frozen literal []string{"service", "package"} must match
+//      both sets exactly — any change on either side (constant values,
+//      Default(), policy.toml) lights the canary, and enabling a new kind must
+//      explicitly update this test (deliberately high friction, isomorphic to
+//      the shellpolicy three-point drift chain; see AGENTS.md CONVENTIONS).
 //
-// 路径解析说明:policy 包测试走 policy.ResolvePath()
-// 的 DevRelPaths 候选自 cwd 逐级上溯(其包目录 testdata/ 在 level 1 命中);
-// 本测试(cwd = daedalus-sdk/objectmodel)的包目录没有 testdata 候选,
-// walk-up 命中不到 policy 包的 testdata,故直接以相对路径指向
-// ../policy/testdata/policy.toml(生产一致副本,经 sync-policy-testdata.sh
-// 与 daedalus/files/system/opt/daedalus/shared/policy.toml 同步;
-// 与 go test 的包目录机制绑定,不依赖 runtime.Caller,行为确定)。
+// Path resolution: policy package tests walk up policy.ResolvePath()'s
+// DevRelPaths candidates from cwd (its package testdata/ hits at level 1); this
+// test (cwd = daedalus-sdk/objectmodel) has no package testdata candidate and
+// walk-up cannot hit the policy package's testdata, so it points directly at
+// ../policy/testdata/policy.toml via a relative path (a production-identical
+// copy synced by sync-policy-testdata.sh with
+// daedalus/files/system/opt/daedalus/shared/policy.toml; bound to go test's
+// package directory mechanism without runtime.Caller, so behavior is deterministic).
 //
-// 循环依赖核验:internal/policy 只依赖 stdlib + BurntSushi/toml,
-// 不 import internal/objectmodel;本文件是 objectmodel 包内部测试文件,
-// 测试专用的单向 import(objectmodel 测试 → policy)不构成环。
+// Import-cycle check: internal/policy depends only on stdlib + BurntSushi/toml
+// and does not import internal/objectmodel; this is an in-package test file of
+// objectmodel, so the test-only one-way import (objectmodel test -> policy)
+// forms no cycle.
 
-// driftTriplet 汇总三点漂移断言的全部输入,避免辅助函数参数超限。
-// 字段全部由调用方注入,compareDriftTriplet 只做纯比较——
-// 负例演示(TMP canary)与正例共用同一比较器,保证比较器真实生效。
+// driftTriplet bundles all inputs for the three-point drift assertion, keeping
+// helper parameters bounded. Callers inject every field and compareDriftTriplet
+// does pure comparison — negative demonstrations and positive cases share the
+// same comparator, proving the comparator is real.
 type driftTriplet struct {
-	registry     []Kind   // objectmodel 常量集(AllKinds() 快照)
-	defaultKinds []string // policy.Default() 的 enabled_kinds
-	tomlKinds    []string // 真实 policy.toml 的 enabled_kinds
-	canary       []string // 冻结字面量金丝雀
+	registry     []Kind   // objectmodel constant set (AllKinds() snapshot)
+	defaultKinds []string // policy.Default() enabled_kinds
+	tomlKinds    []string // real policy.toml enabled_kinds
+	canary       []string // frozen literal canary
 }
 
-// compareDriftTriplet 执行 (a)(b)(c) 三点比较并在 stderr 逐项点名漂移。
+// compareDriftTriplet performs comparisons (a)(b)(c) and names each drift.
 func compareDriftTriplet(t *testing.T, trip driftTriplet) {
 	t.Helper()
 
-	// (a) Default() ⊆ 常量集:每个启用值必须是已定义 Kind 常量。
+	// (a) Default() subset of constant set: every enabled value must be a defined Kind constant.
 	for _, k := range trip.defaultKinds {
 		if !slices.Contains(trip.registry, Kind(k)) {
 			t.Errorf("(a) Default().enabled_kinds 含非法 Kind %q(不在 AllKinds() 常量集内)", k)
 		}
 	}
-	// (b1) policy.toml ⊆ 常量集。
+	// (b1) policy.toml subset of constant set.
 	for _, k := range trip.tomlKinds {
 		if !slices.Contains(trip.registry, Kind(k)) {
 			t.Errorf("(b) policy.toml enabled_kinds 含非法 Kind %q(不在 AllKinds() 常量集内)", k)
 		}
 	}
 
-	// 集合相等比较统一先排序(与书写顺序无关;金丝雀腿用精确序)。
+	// Set equality sorts first (independent of written order; the canary leg uses exact order).
 	sorted := func(s []string) []string { out := slices.Clone(s); slices.Sort(out); return out }
 
-	// (b2) policy.toml == Default():零漂移。
+	// (b2) policy.toml == Default(): zero drift.
 	if !slices.Equal(sorted(trip.tomlKinds), sorted(trip.defaultKinds)) {
 		t.Errorf("(b) policy.toml 与 Default() 的 enabled_kinds 漂移: %v vs %v",
 			trip.tomlKinds, trip.defaultKinds)
 	}
 
-	// (c) 金丝雀:两点集合都须逐字等于冻结字面量(有序精确比较)。
+	// (c) Canary: both sets must equal the frozen literal verbatim (ordered exact comparison).
 	if !slices.Equal(trip.defaultKinds, trip.canary) {
 		t.Errorf("(c) 金丝雀点亮:Default().enabled_kinds 偏离冻结字面量: got %v, want %v",
 			trip.defaultKinds, trip.canary)
@@ -266,30 +270,31 @@ func compareDriftTriplet(t *testing.T, trip driftTriplet) {
 }
 
 func TestObjectModel_Drift(t *testing.T) {
-	// --- (b) 腿输入:加载生产一致副本 policy.toml(policy 包 testdata,
-	// 直接相对路径,见文件头"路径解析说明") ---
+	// --- (b) leg input: load the production-identical policy.toml copy (policy
+	// package testdata, direct relative path; see the path note above) ---
 	policyPath := filepath.Join("..", "policy", "testdata", "policy.toml")
 	loaded, err := policy.Load(policyPath)
 	if err != nil {
 		t.Fatalf("生产一致副本 policy.toml 未通过自身校验: %v", err)
 	}
 
-	// --- 三点正例:常量集 / Default() / policy.toml / 冻结字面量 ---
+	// --- Three-point positive case: constant set / Default() / policy.toml / frozen literal ---
 	compareDriftTriplet(t, driftTriplet{
 		registry:     AllKinds(),
 		defaultKinds: policy.Default().ObjectModel.EnabledKinds,
 		tomlKinds:    loaded.ObjectModel.EnabledKinds,
-		canary:       []string{"service", "package", "file", "task", "container", "policy"}, // v1 冻结字面量:六类启用(2026-11 拉起 file kind:回滚点为 agent 内建单文件 copy,非宿主 provider)
+		canary:       []string{"service", "package", "file", "task", "container", "policy"}, // frozen literal: six enabled kinds (file enabled 2026-11: rollback point is the agent's built-in per-file copy, not a host provider)
 	})
 
-	// --- 负例扩展(T1 已钉 "machine"/"Service",此处补足全部大小写变体) ---
-	// 校验器对启用值与金丝雀值的大小写变体一律拒绝:Kind 是小写线协议
-	// token,"Service"/"SERVICE" 等不得混入常量集比较通道。
+	// --- Negative extensions: cover every case variant ---
+	// The validator rejects every case variant of enabled/canary values: Kind is
+	// a lowercase wire token, so "Service"/"SERVICE" etc. must not enter the
+	// constant-set comparison channel.
 	for _, base := range policy.Default().ObjectModel.EnabledKinds {
 		variants := []string{
-			strings.ToUpper(base),                // 全大写变体(SERVICE)
-			strings.ToUpper(base[:1]) + base[1:], // 首字母大写变体(Service)
-			base + " ",                           // 尾随空格(精确匹配,不容忍)
+			strings.ToUpper(base),                // uppercase variant (SERVICE)
+			strings.ToUpper(base[:1]) + base[1:], // title-case variant (Service)
+			base + " ",                           // trailing space (exact match, not tolerated)
 		}
 		for _, variant := range variants {
 			res := Resource{Kind: Kind(variant), Name: "*"}
@@ -314,17 +319,19 @@ func TestKind_FileRegistered(t *testing.T) {
 }
 
 func TestResource_Validate_FileKindAccepted(t *testing.T) {
-	// Name 仍走"单段无路径语义"契约,文件路径的解析归 agent 侧;
-	// 这里只证明 file 已在封闭枚举内、不被 kind 分支拒。
+	// Name still follows the single-segment no-path-semantics contract; file
+	// path resolution belongs to the agent side. This only proves file is in the
+	// closed enum and not rejected by the kind branch.
 	r := Resource{Kind: KindFile, Name: "nginx.conf"}
 	if err := r.Validate(); err != nil {
 		t.Fatalf("file kind 应被校验器接受, got %v", err)
 	}
 }
 
-// TestHasRollbackPoint 钉住内建回滚点表:只有 file 有与宿主无关的内建回滚点
-// (agent 单文件 copy);其余 kind 改的是宿主状态,回滚点取决于节点自带的快照
-// 机制,不由本表回答。
+// TestHasRollbackPoint pins the built-in rollback point table: only file has a
+// host-independent built-in rollback point (agent per-file copy); other kinds
+// change host state, so their rollback point depends on node-provided snapshot
+// mechanisms and is not answered here.
 func TestHasRollbackPoint(t *testing.T) {
 	if !HasRollbackPoint(KindFile) {
 		t.Error("file kind 应当有回滚点")
@@ -336,13 +343,16 @@ func TestHasRollbackPoint(t *testing.T) {
 	}
 }
 
-// TestAdmitsHighRisk 钉住"高危变更有没有可承诺的还原手段"这张表:file 有
-// 与宿主无关的内建快照;package/service 的回滚点来自执行器在 apply **之后**
-// 填进事务的凭据(dnf history / apt before-state);其余 kind 两样都没有。
+// TestAdmitsHighRisk pins the table answering whether a high-risk change has a
+// promisable restore mechanism: file has a host-independent built-in snapshot;
+// package/service restore via a handle the executor writes into the
+// transaction after apply (dnf history / apt before-state); all other kinds
+// have neither.
 //
-// 这张表必须是控制面准入与 agent 准入共用的唯一事实源 —— 两边各写一份就会
-// 漂移,表现是控制面拒得比执行器还多(真机验收撞过:package 高危在 agent
-// 节点上恒被拒,而 agent 其实收得下)。
+// This table must be the single source of truth shared by control-plane
+// admission and agent admission — duplicating it causes drift where the control
+// plane rejects more than the executor: in real acceptance, package high-risk
+// was always rejected at the agent node even though the agent could accept it.
 func TestAdmitsHighRisk(t *testing.T) {
 	if !AdmitsHighRisk(KindFile) {
 		t.Error("file:内建快照,应可下发高危")
@@ -363,8 +373,8 @@ func TestAdmitsHighRisk(t *testing.T) {
 			t.Errorf("kind %q:既无内建快照也无回滚凭据,不得下发高危", k)
 		}
 	}
-	// 反证:两张表不能互相顶替 —— file 是"apply 之前就有回滚点",package 是
-	// "apply 之后才有凭据"。任何一侧并进另一侧,上面两条断言会同时失效。
+	// Counter-example: the two tables cannot substitute for each other — file has a rollback point before apply, package has
+	// a handle only after apply. Merging either into the other breaks both assertions above.
 	if HasRollbackHandle(KindFile) {
 		t.Error("file 不该被算成凭据型(它 apply 之前就有回滚点)")
 	}

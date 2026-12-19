@@ -19,7 +19,7 @@ func TestParseScope(t *testing.T) {
 		t.Fatalf("String 未按四段还原: %q", got)
 	}
 
-	// 非 systemd 运行时没有域段,按三段解析。
+	// Non-systemd runtimes have no domain segment and parse as three segments.
 	p, err := autonomy.ParseScope("podman:restart:test-web")
 	if err != nil {
 		t.Fatalf("三段作用域解析失败: %v", err)
@@ -34,15 +34,15 @@ func TestParseScope(t *testing.T) {
 
 func TestParseScopeRejects(t *testing.T) {
 	cases := []string{
-		"systemd:start:x.service",   // systemd 缺域
-		"systemd:user:frobnicate:x", // 动作不在词表
-		"systemd:user:start",        // 段数不足
-		"podman:user:start:x",       // podman 不带域
-		"",                          // 空串
-		"a::b",                      // 未知运行时 + 空段
-		"systemd:admin:start:x",     // 未知域
-		"podman:start:",             // 目标为空
-		"unknown:start:x",           // 未知运行时
+		"systemd:start:x.service",   // systemd missing domain
+		"systemd:user:frobnicate:x", // action not in vocabulary
+		"systemd:user:start",        // too few segments
+		"podman:user:start:x",       // podman takes no domain
+		"",                          // empty string
+		"a::b",                      // unknown runtime + empty segment
+		"systemd:admin:start:x",     // unknown domain
+		"podman:start:",             // empty target
+		"unknown:start:x",           // unknown runtime
 	}
 	for _, in := range cases {
 		if got, err := autonomy.ParseScope(in); err == nil {
@@ -70,7 +70,7 @@ func TestScopeMatches(t *testing.T) {
 		}
 	}
 
-	// 域不同即不匹配:systemd:user 的规则不得覆盖 systemd:system。
+	// Different domains do not match: a systemd:user rule must not cover systemd:system.
 	userRule, err := autonomy.ParseScope("systemd:user:start:*")
 	if err != nil {
 		t.Fatalf("规则作用域解析失败: %v", err)
@@ -83,7 +83,7 @@ func TestScopeMatches(t *testing.T) {
 		t.Fatal("systemd:user 规则竟然匹配了 systemd:system 目标")
 	}
 
-	// 动作不支持通配,只有目标走 path.Match。
+	// Actions do not support wildcards; only the target uses path.Match.
 	startOnly, _ := autonomy.ParseScope("systemd:user:start:*")
 	restartTarget, _ := autonomy.ParseScope("systemd:user:restart:myapp.service")
 	if startOnly.Matches(restartTarget) {

@@ -1,8 +1,10 @@
-// Package autonomy 是外部 AI agent 受控变更通道的档位表:作用域寻址、三档判定,
-// 以及档位表文件的严格加载。
+// Package autonomy defines the tier table for controlled-change channels of
+// external AI agents: scope addressing, three-tier classification and strict
+// loading of the tier table file.
 //
-// 判定是纯函数:作用域与对象属性都由调用方给定,本包不查系统、不写文件,
-// 保证同一输入永远得到同一档位(审计可复现)。
+// Classification is a pure function: the caller supplies both the scope and
+// object attributes, and this package neither queries the system nor writes
+// files, so the same input always yields the same tier (reproducible audits).
 package autonomy
 
 import (
@@ -11,14 +13,14 @@ import (
 	"strings"
 )
 
-// 词表封闭:表外运行时/动作一律拒绝("不认识就不做"),新增须同步改出厂预设。
+// Closed vocabularies: unknown runtimes or actions are rejected ("if not recognized, do not act"); adding one requires updating factory presets too.
 var (
 	runtimeVocabulary = []string{"systemd", "sysvinit", "podman", "docker", "flatpak", "snap"}
 	actionVocabulary  = []string{"start", "stop", "restart", "enable", "disable", "remove", "update", "install"}
 	domainVocabulary  = []string{"user", "system"}
 )
 
-// Scope 是一次受控变更的寻址:运行时(可带域)+ 动作 + 目标。
+// Scope addresses one controlled change: runtime (with an optional domain) + action + target.
 type Scope struct {
 	Runtime string
 	Domain  string
@@ -26,9 +28,10 @@ type Scope struct {
 	Target  string
 }
 
-// ParseScope 解析严格形态的作用域串:systemd 四段(runtime:domain:action:target),
-// 其余运行时三段(runtime:action:target)。名单里 systemd 那种"省略动作段"的宽松形态
-// 由内部模式解析器承担,不进公开 API。
+// ParseScope parses the strict scope form: four segments for systemd
+// (runtime:domain:action:target) and three for other runtimes
+// (runtime:action:target). The looser form that omits the action segment in
+// deny-list patterns is handled by the internal pattern parser, not this API.
 func ParseScope(s string) (Scope, error) {
 	if s == "" {
 		return Scope{}, fmt.Errorf("autonomy: 作用域为空")
@@ -64,7 +67,7 @@ func ParseScope(s string) (Scope, error) {
 	return Scope{Runtime: rt, Action: parts[1], Target: parts[2]}, nil
 }
 
-// String 按段数还原作用域串:带域四段,其余三段。
+// String renders the scope as a string: four segments with a domain, three otherwise.
 func (s Scope) String() string {
 	if s.Domain != "" {
 		return strings.Join([]string{s.Runtime, s.Domain, s.Action, s.Target}, ":")
@@ -72,8 +75,9 @@ func (s Scope) String() string {
 	return strings.Join([]string{s.Runtime, s.Action, s.Target}, ":")
 }
 
-// Matches 判断本作用域(可含目标通配)是否覆盖另一作用域:运行时/域/动作逐字相等,
-// 只有目标走 path.Match 通配(不支持 **)。
+// Matches reports whether this scope (which may contain target wildcards)
+// covers another: runtime, domain and action match exactly; only the target
+// uses path.Match wildcards (no **).
 func (s Scope) Matches(o Scope) bool {
 	if s.Runtime != o.Runtime || s.Domain != o.Domain || s.Action != o.Action {
 		return false
@@ -82,8 +86,9 @@ func (s Scope) Matches(o Scope) bool {
 	return err == nil && ok
 }
 
-// pattern 是名单用的宽松作用域:只有 systemd 允许省略动作段(此时匹配任意动作),
-// 其余运行时与 ParseScope 一样必须写 action:target,不开放"任意动作"的自创宽松面。
+// pattern is the looser scope form used by deny lists: only systemd may omit
+// the action segment (matching any action); other runtimes must specify
+// action:target like ParseScope, so no ad-hoc any-action surface is opened.
 type pattern struct {
 	runtime string
 	domain  string
@@ -91,8 +96,8 @@ type pattern struct {
 	target  string
 }
 
-// parsePattern 解析名单作用域。systemd:domain[:action]:target;
-// 其余运行时:action:target。
+// parsePattern parses a deny-list scope. systemd:domain[:action]:target;
+// other runtimes: runtime:action:target.
 func parsePattern(s string) (pattern, error) {
 	if s == "" {
 		return pattern{}, fmt.Errorf("作用域为空")
@@ -141,7 +146,7 @@ func parsePattern(s string) (pattern, error) {
 	return p, nil
 }
 
-// matches 判断名单模式是否覆盖目标作用域:动作段缺省时匹配任意动作。
+// matches reports whether the pattern covers the target scope: an omitted action segment matches any action.
 func (p pattern) matches(t Scope) bool {
 	if p.runtime != t.Runtime || p.domain != t.Domain {
 		return false
@@ -153,7 +158,7 @@ func (p pattern) matches(t Scope) bool {
 	return err == nil && ok
 }
 
-// validPattern 校验目标通配可被 path.Match 解析,避免坏模式在运行时静默失配。
+// validPattern verifies the target wildcard parses with path.Match, so a bad pattern cannot silently fail to match at runtime.
 func validPattern(target string) error {
 	if _, err := path.Match(target, ""); err != nil {
 		return fmt.Errorf("目标通配 %q 非法: %w", target, err)

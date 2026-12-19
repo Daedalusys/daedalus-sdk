@@ -1,19 +1,22 @@
-// extract.go: 带 zip-slip 防护的安全解压引擎(校验器专用)。
+// extract.go: safe extraction engine with zip-slip protection (for the verifier).
 //
-// 威胁模型与逐条防线:
-//  1. 条目名含 '..' 段           → 拒绝;
-//  2. 条目名为绝对路径('/' 开头) → 拒绝;
-//  3. 条目名含反斜杠(Windows 分隔符/UNC)→ 拒绝;
-//  4. 条目名含空字节             → 拒绝;
-//  5. 符号链接/硬链接/设备文件条目 → 一律拒绝(插件包只允许普通文件;
-//     任何软链都可能成为指向目录外的逃逸通道);
-//  6. 解压落盘前逐级 lstat 目标父目录链:任一层已存在条目若是符号链接
-//     或非目录 → 拒绝(封堵"先释放软链目录、再经它写外部"的两步攻击);
-//  7. 文件落盘使用 O_CREAT|O_EXCL|O_NOFOLLOW:已存在即失败,符号链接
-//     即失败,不追随任何既有链接;
-//  8. 重复条目名 → 拒绝(防止同名覆盖前一条目的校验结果);
-//  9. zip bomb:单条目声明大小、单条目实际解压字节、全包解压总量
-//     三道上限,任一超限即拒绝(声明尺寸在打开数据前就先查,不喂炸弹)。
+// Threat model and defenses:
+//  1. Entry name contains a '..' segment          -> reject;
+//  2. Entry name is an absolute path (leading '/') -> reject;
+//  3. Entry name contains backslash (Windows/UNC)  -> reject;
+//  4. Entry name contains a NUL byte               -> reject;
+//  5. Symlink/hardlink/device entries              -> always reject (plugin
+//     packages allow regular files only; any symlink can be an escape path);
+//  6. Before writing, lstat each parent directory level: if an existing entry
+//     is a symlink or non-directory -> reject (blocks the two-step attack of
+//     first dropping a symlink directory, then writing outside through it);
+//  7. Files are created with O_CREAT|O_EXCL|O_NOFOLLOW: an existing path or
+//     symlink fails, and no existing link is ever followed;
+//  8. Duplicate entry names -> reject (prevents overwriting a prior entry's
+//     validated result);
+//  9. Zip bombs: three limits (declared entry size, actual entry bytes, total
+//     extracted bytes); exceeding any rejects. Declared size is checked before
+//     opening the data so a bomb is never fed.
 package plugin
 
 import (
@@ -31,20 +34,21 @@ import (
 	archivezip "archive/zip"
 )
 
-// 解压规模上限:单条目 256 MiB,整包 1 GiB。正常 Daedalus 插件(Deno 脚本
-// 或静态二进制)远小于此;测试通过覆写变量注入更小的上限来验证拒绝路径。
+// Extraction size limits: 256 MiB per entry, 1 GiB per archive. Normal Daedalus
+// plugins (Deno scripts or static binaries) are far smaller; tests overwrite
+// these variables with smaller limits to exercise rejection paths.
 var (
 	maxEntrySize int64 = 256 << 20
 	maxTotalSize int64 = 1 << 30
 )
 
-// ExtractedEntry 描述一个已成功落盘的普通文件条目。
+// ExtractedEntry describes one regular-file entry successfully written to disk.
 type ExtractedEntry struct {
-	Name string // 包内相对路径(已验证安全)
-	SHA  string // "sha256:<hex>",解压时流式计算
+	Name string // in-package relative path (validated safe)
+	SHA  string // "sha256:<hex>", computed while extracting
 }
 
-// safeEntryName 校验 zip 条目名并归类,违反任何 zip-slip 规则时给出拒绝原因。
+// safeEntryName validates and classifies a zip entry name, returning a rejection reason on any zip-slip rule violation.
 func safeEntryName(name string) (rel string, isDir bool, err error) {
 	if name == "" {
 		return "", false, fmt.Errorf("zip-slip 拒绝:存在空条目名")
@@ -75,9 +79,9 @@ func safeEntryName(name string) (rel string, isDir bool, err error) {
 	return cleaned, isDir, nil
 }
 
-// ensureSafeDir 逐级检查/创建 rel 的父目录链。
-// 每一层若已存在:必须是真实目录且不是符号链接(lstat 视角),否则拒绝;
-// 若不存在:以 0755 创建。
+// ensureSafeDir checks/creates the parent directory chain of rel level by
+// level. If a level exists, it must be a real directory and not a symlink (from
+// lstat), otherwise reject; if missing, create it with mode 0755.
 func ensureSafeDir(destDir, rel string) error {
 	dir := filepath.Dir(rel)
 	if dir == "." {
@@ -108,8 +112,9 @@ func ensureSafeDir(destDir, rel string) error {
 	return nil
 }
 
-// ExtractZip 把 srcPath 指向的 zip 安全解压到 destDir(必须已存在且为空),
-// 返回全部落盘文件条目及其 sha256。任何 zip-slip/超限/类型违规都整体失败。
+// ExtractZip safely extracts the zip at srcPath into destDir (which must exist
+// and be empty) and returns all written file entries with sha256 values. Any
+// zip-slip, size-limit or type violation fails the whole extraction.
 func ExtractZip(srcPath, destDir string) ([]ExtractedEntry, error) {
 	zr, err := archivezip.OpenReader(srcPath)
 	if err != nil {
@@ -137,7 +142,7 @@ func ExtractZip(srcPath, destDir string) ([]ExtractedEntry, error) {
 			return nil, fmt.Errorf("zip-slip 拒绝:条目 %q 是符号链接,插件包只允许普通文件", rel)
 		}
 		if !mode.IsRegular() && mode != 0 {
-			// mode==0 表示 zip 未携带 unix 模式位,按普通文件处理。
+			// mode==0 means the zip carried no unix mode bits; treat as a regular file.
 			return nil, fmt.Errorf("zip 拒绝:条目 %q 不是普通文件(mode=%v)", rel, mode)
 		}
 		if seen[rel] {
@@ -153,7 +158,7 @@ func ExtractZip(srcPath, destDir string) ([]ExtractedEntry, error) {
 		}
 		perm := mode.Perm()
 		if perm == 0 {
-			perm = 0o444 // zip 未携带 unix 模式位时按只读普通文件落盘。
+			perm = 0o444 // no unix mode bits in the zip: write as a read-only regular file.
 		}
 		entry, size, err := extractOneFile(f, filepath.Join(destDir, filepath.FromSlash(rel)), rel, perm)
 		if err != nil {
@@ -168,8 +173,9 @@ func ExtractZip(srcPath, destDir string) ([]ExtractedEntry, error) {
 	return out, nil
 }
 
-// extractOneFile 以 O_EXCL|O_NOFOLLOW 独占新建方式落盘单个条目,
-// 流式计算 sha256 并强制实际尺寸上限(不信任声明值),返回摘要与实际字节数。
+// extractOneFile writes one entry exclusively with O_EXCL|O_NOFOLLOW, computes
+// sha256 while streaming and enforces the actual size limit (ignoring the
+// declared value), returning the digest and actual byte count.
 func extractOneFile(f *archivezip.File, destPath, rel string, perm fs.FileMode) (*ExtractedEntry, int64, error) {
 	rc, err := f.Open()
 	if err != nil {
@@ -185,7 +191,7 @@ func extractOneFile(f *archivezip.File, destPath, rel string, perm fs.FileMode) 
 	dst := os.NewFile(uintptr(fd), destPath)
 	defer dst.Close()
 
-	// 至多读取 maxEntrySize+1 字节:超限的炸弹在写入阶段即被截停。
+	// Read at most maxEntrySize+1 bytes: an oversized bomb is stopped during the write phase.
 	shaStr, n, err := hashCopyN(dst, io.LimitReader(rc, maxEntrySize+1))
 	if err != nil {
 		return nil, 0, fmt.Errorf("解压条目 %q 失败: %w", rel, err)
@@ -196,14 +202,14 @@ func extractOneFile(f *archivezip.File, destPath, rel string, perm fs.FileMode) 
 	if err := dst.Close(); err != nil {
 		return nil, 0, fmt.Errorf("关闭解压文件 %s 失败: %w", destPath, err)
 	}
-	// 落盘后显式 chmod:确保权限位与 zip 存储模式一致(不受 umask 干扰)。
+	// Explicit chmod after writing: ensure permission bits match the zip mode regardless of umask.
 	if err := os.Chmod(destPath, perm); err != nil {
 		return nil, 0, fmt.Errorf("设置 %s 权限位失败: %w", destPath, err)
 	}
 	return &ExtractedEntry{Name: rel, SHA: shaStr}, n, nil
 }
 
-// hashCopyN 把 src 拷入 dst 的同时计算 sha256,返回 "sha256:<hex>" 与计数。
+// hashCopyN copies src into dst while computing sha256, returning "sha256:<hex>" and the byte count.
 func hashCopyN(dst io.Writer, src io.Reader) (string, int64, error) {
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(dst, h), src)

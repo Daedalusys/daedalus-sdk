@@ -1,5 +1,6 @@
-// verify_zipslip_test.go: extract.go 的 zip-slip 对抗测试——用 stdlib archive/zip
-// 手工构造各类逃逸/畸形包,锁定拒绝路径与"解压目录之外零落盘"两条断言。
+// verify_zipslip_test.go: adversarial zip-slip tests for extract.go, hand-building
+// escape/malformed archives with stdlib archive/zip to lock two assertions:
+// rejection and zero writes outside the extraction directory.
 package plugin
 
 import (
@@ -12,8 +13,8 @@ import (
 	"testing"
 )
 
-// buildZip 按给定的条目(name → content,附可选 mode)在 diskPath 处写出 zip。
-// dir 为 true 时写目录条目;symlinkTo 非空时写符号链接条目。
+// buildZip writes a zip at diskPath from the given entries (name -> content,
+// optional mode). dir writes a directory entry; symlink writes a symlink entry.
 type evilEntry struct {
 	name    string
 	content []byte
@@ -58,8 +59,8 @@ func buildZip(t *testing.T, diskPath string, entries []evilEntry) {
 	}
 }
 
-// TestVerify_ZipSlipRejections 构造各类逃逸 zip:必须拒绝,
-// 且绝不允许在解压目录之外落盘任何文件。
+// TestVerify_ZipSlipRejections builds various escape zips: they must be
+// rejected, and no file may ever be written outside the extraction directory.
 func TestVerify_ZipSlipRejections(t *testing.T) {
 	manifestGood := func(t *testing.T) []byte {
 		m := validManifest()
@@ -167,7 +168,7 @@ func TestVerify_ZipSlipRejections(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.wantErr) {
 				t.Errorf("错误消息 %q 不包含 %q", err.Error(), tc.wantErr)
 			}
-			// 逃逸断言:解压目录之外不得出现任何被写入的文件。
+			// Escape assertion: no written file may appear outside the extraction directory.
 			if _, statErr := os.Stat(filepath.Join(filepath.Dir(dest), "escaped.txt")); statErr == nil {
 				t.Error("zip-slip 成功:escaped.txt 被写到解压目录之外")
 			}
@@ -178,9 +179,10 @@ func TestVerify_ZipSlipRejections(t *testing.T) {
 	}
 }
 
-// TestVerify_SymlinkAncestorEscape 锁定两道防线之外的第三道:
-// 即使解压目标目录里预先存在指向外部的符号链接目录,
-// 写入途经它的条目也必须被 ensureSafeDir 的逐级 lstat 拦截。
+// TestVerify_SymlinkAncestorEscape pins the pre-existing symlink defense: even
+// if the extraction destination already contains a symlink directory pointing
+// outside, writing an entry through it must be blocked by ensureSafeDir's
+// per-level lstat.
 func TestVerify_SymlinkAncestorEscape(t *testing.T) {
 	outside := t.TempDir()
 	dest := t.TempDir()

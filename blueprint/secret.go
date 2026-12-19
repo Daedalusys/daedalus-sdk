@@ -5,33 +5,40 @@ import (
 	"strings"
 )
 
-// ErrSecretSourceUnavailable 是 v1 真值获取未接入时的统一错误。kwallet /
-// credstore 的 D-Bus / LoadCredential 真值获取为后续接入项;v1 只做引用校验 +
-// 明确的"源不可用"错误(fail-closed:宁可拒绝,也不静默跳过或降级为明文)。
+// ErrSecretSourceUnavailable is the unified error while real secret retrieval
+// is not wired. D-Bus / LoadCredential retrieval for kwallet / credstore is
+// future work; this version only validates references and returns an explicit
+// "source unavailable" error (fail-closed: prefer refusal over silently
+// skipping or falling back to plaintext).
 var ErrSecretSourceUnavailable = errors.New("blueprint: secret 源不可用(真值获取未接入,kwallet/credstore 待后续接入)")
 
-// resolveKwallet 是 kwallet 真值获取的函数缝(注入点)。
+// resolveKwallet is the function seam (injection point) for kwallet retrieval.
 //
-// v1 恒返回 ErrSecretSourceUnavailable;D-Bus 接入后在此替换实现。
-// 用函数变量而非接口,是为了让测试能直接注入假实现验证 happy path,
-// 同时保持包级零依赖。
+// It always returns ErrSecretSourceUnavailable in this version; replace the
+// implementation once D-Bus is wired. A function variable instead of an
+// interface lets tests inject a fake to verify the happy path while keeping
+// the package dependency-free.
 var resolveKwallet func(path string) (string, error) = func(path string) (string, error) {
 	return "", ErrSecretSourceUnavailable
 }
 
-// resolveCredstore 是 credstore 真值获取的函数缝(注入点),v1 恒返回 ErrSecretSourceUnavailable。
+// resolveCredstore is the function seam (injection point) for credstore
+// retrieval; it always returns ErrSecretSourceUnavailable in this version.
 var resolveCredstore func(name string) (string, error) = func(name string) (string, error) {
 	return "", ErrSecretSourceUnavailable
 }
 
-// 只有以 secretRefPrefix 开头的输入才是合法引用;任何其他输入(明文、空串)
-// 一律 fail-closed 拒绝,防止明文 secret 流入渲染结果或 audit 参数。
+// Only input starting with secretRefPrefix is a valid reference; anything else
+// (plaintext, empty string) is rejected fail-closed so plaintext secrets cannot
+// leak into rendered output or audit arguments.
 const secretRefPrefix = "secret://"
 
-// ValidateSecretRef 校验 secret 引用的**格式与来源合法性**,不做真值获取。Render
-// 阶段用它做明文检测:确认格式(前缀/source/path)合法即"声明合法"(真值解析推迟
-// 到 apply);fail-closed——非 secret:// 输入(明文、空串)直接拒绝,调用方据此把
-// 非 secret:// 的 password 类字段值判为明文 warning。
+// ValidateSecretRef validates the format and source of a secret reference
+// without retrieving the value. Render uses it for plaintext detection: a valid
+// prefix/source/path makes the declaration valid (value resolution is deferred
+// to apply). Fail-closed: non-secret:// input (plaintext, empty string) is
+// rejected directly, which callers use to classify non-secret:// password-like
+// field values as plaintext warnings.
 func ValidateSecretRef(ref string) error {
 	if !strings.HasPrefix(ref, secretRefPrefix) {
 		return errors.New("blueprint: secret 仅接受 secret:// 引用,拒绝明文: " + ref)
@@ -48,8 +55,9 @@ func ValidateSecretRef(ref string) error {
 	}
 }
 
-// splitSecretRef 把合法前缀后的引用拆为 (source, path)。缺少 source/path
-// 段时返回描述性错误(与前缀残缺的 fail-closed 语义一致)。
+// splitSecretRef splits the reference after the valid prefix into (source,
+// path). A missing source/path segment returns a descriptive error, matching
+// the fail-closed semantics of a malformed prefix.
 func splitSecretRef(ref string) (string, string, error) {
 	rest := strings.TrimPrefix(ref, secretRefPrefix)
 	source, path, ok := strings.Cut(rest, "/")
@@ -59,10 +67,12 @@ func splitSecretRef(ref string) (string, string, error) {
 	return source, path, nil
 }
 
-// ResolveSecret 解析 secret 引用,返回真值。支持 secret://kwallet/<path> 与
-// secret://credstore/<name>;fail-closed:非 secret:// 输入(明文、空串)、path
-// 含 ".."/空字节、未知 source 一律拒绝。v1 真值获取是占位(D-Bus/LoadCredential
-// 未接入),先做引用校验 + 明确的"源不可用"错误。
+// ResolveSecret resolves a secret reference and returns its value. It supports
+// secret://kwallet/<path> and secret://credstore/<name>; fail-closed: non
+// secret:// input (plaintext, empty string), paths containing ".." or NUL
+// bytes, and unknown sources are all rejected. Value retrieval is a placeholder
+// (D-Bus/LoadCredential not wired), so it validates the reference and returns an
+// explicit "source unavailable" error.
 func ResolveSecret(ref string) (string, error) {
 	if err := ValidateSecretRef(ref); err != nil {
 		return "", err
@@ -74,12 +84,12 @@ func ResolveSecret(ref string) (string, error) {
 	case "credstore":
 		return resolveCredstore(path)
 	default:
-		// ValidateSecretRef 已挡未知源,此处仅防御性兜底(不应到达)。
+		// ValidateSecretRef already blocks unknown sources; defensive fallback only (unreachable).
 		return "", errors.New("blueprint: 未知 secret 源: " + source)
 	}
 }
 
-// validateSecretPath 校验 secret 引用路径段,任一约束不满足即返回描述性错误。
+// validateSecretPath validates the secret reference path segment, returning a descriptive error on any violation.
 func validateSecretPath(path string) error {
 	if path == "" {
 		return errors.New("blueprint: secret 引用 path 不能为空")

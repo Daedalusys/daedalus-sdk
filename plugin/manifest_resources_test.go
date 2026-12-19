@@ -1,5 +1,6 @@
-// manifest.go resources 字段的专项测试:接受面/拒绝面/JSON 边界,
-// 以及对仓库内 9 个官方插件 manifest 源文件的向后兼容硬断言。
+// Tests for the manifest.go resources field: acceptance, rejection, JSON
+// boundaries, and a hard backward-compatibility assertion for official plugin
+// manifest source files in sibling repos.
 package plugin
 
 import (
@@ -11,9 +12,9 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/objectmodel"
 )
 
-// TestManifest_Resources_Accepts 锁定接受面:合法 resources 条目
-// (含 "*" 通配与空 desired_state)、字段缺席/为空数组时行为与旧版完全一致
-// (向后兼容:5 个官方 manifest 均无该字段,必须照常通过)。
+// TestManifest_Resources_Accepts locks acceptance: valid resources entries
+// (including "*" wildcards and empty desired_state) and missing/empty arrays
+// behave exactly as before (official manifests without this field must still pass).
 func TestManifest_Resources_Accepts(t *testing.T) {
 	tests := []struct {
 		name string
@@ -39,8 +40,8 @@ func TestManifest_Resources_Accepts(t *testing.T) {
 	}
 }
 
-// TestManifest_Resources_Rejects 锁定拒绝面:每类畸形输入都必须
-// 被拒,且错误消息带 resources[i] 字段路径(与 tools[1] 的既有风格同源)。
+// TestManifest_Resources_Rejects locks rejection: every malformed input is
+// rejected and the error carries the resources[i] field path (same style as tools[1]).
 func TestManifest_Resources_Rejects(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -74,9 +75,10 @@ func TestManifest_Resources_Rejects(t *testing.T) {
 	}
 }
 
-// TestParseManifest_Resources 锁定 resources 的 JSON 边界:合法数组解析进字段;
-// 条目内未知字段与顶层未知字段同样被 DisallowUnknownFields 拒绝(拼错的
-// 声明键不得静默丢弃);字段缺席时保持 nil(omitempty 往返)。
+// TestParseManifest_Resources locks resources JSON boundaries: valid arrays
+// parse into the field; unknown keys inside entries and at top level are both
+// rejected by DisallowUnknownFields (mistyped declaration keys must not be
+// silently dropped); an absent field stays nil (omitempty round trip).
 func TestParseManifest_Resources(t *testing.T) {
 	const base = `{"id":"a.b","name":"N","version":"1.0.0","type":"capability","runtime":"native","executable":"bin/x","api_version":"0.1.0","license":"MIT","maintainer":"dev@example.io"`
 
@@ -118,17 +120,18 @@ func TestParseManifest_Resources(t *testing.T) {
 	})
 }
 
-// TestValidate_OfficialPluginManifests 向后兼容硬断言:仓库内官方插件
-// manifest 源文件(11 个能力插件在 daedalus-plugins/,copilot 留主仓
-// daedalus-core/plugin/copilot/)必须能被 ParseManifest 读取并通过
-// Validate——含 copilot 在内全部清单已升级 C1 schema(api_version/
-// license/maintainer 与 runtime 字段齐备)。
+// TestValidate_OfficialPluginManifests is a backward-compatibility assertion:
+// official plugin manifest source files (capability plugins under
+// daedalus-plugins/, copilot under daedalus-core/plugin/copilot/) must parse
+// via ParseManifest and pass Validate; all use the current schema with
+// api_version/license/maintainer and runtime populated.
 //
-// 执行点不在本仓 CI:相对路径 ../../daedalus-plugins 落在 GITHUB_WORKSPACE
-// 之外,Actions 不允许 checkout 逃到那里,所以 SDK 单独跑必然缺兄弟仓。兄弟根
-// 缺失即显式 skip;真正的执行点是 daedalus-core 的 test job(它把三仓检出到同一
-// workspace 的平级子目录,相对路径恰好吃满)。只钉 plugins 一个根:copilot 根缺
-// 席不在兜底范围内,该子测试照常 fail——半套布局不能当作通过。
+// It runs outside standalone SDK CI: the relative path ../../daedalus-plugins
+// lies outside GITHUB_WORKSPACE, so Actions cannot check it out and the sibling
+// root is absent. A missing sibling root skips explicitly; the real execution
+// point is the daedalus-core test job with all repos checked out side by side.
+// Only the plugins root is optional: a missing copilot root must still fail
+// this subtest, because a half layout must not count as passing.
 func TestValidate_OfficialPluginManifests(t *testing.T) {
 	pluginsRoot := filepath.Join("..", "..", "daedalus-plugins")
 	if _, err := os.Stat(pluginsRoot); err != nil {
@@ -159,7 +162,7 @@ func TestValidate_OfficialPluginManifests(t *testing.T) {
 			if err != nil {
 				t.Fatalf("官方 manifest 解析失败: %v", err)
 			}
-			// 老形态字符串 runtime 必须可读(UnmarshalJSON 兼容)
+			// Legacy string runtime must remain readable (UnmarshalJSON compatibility).
 			if m.Runtime.Name == "" {
 				t.Fatalf("官方 manifest runtime 未解析: %+v", m.Runtime)
 			}
