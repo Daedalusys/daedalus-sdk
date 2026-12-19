@@ -1,12 +1,18 @@
-// policy 包开发态路径回溯测试:锁住"回溯命中与仓目录名无关"这条契约。
+// Development-time path backtracking tests for the policy package: they pin
+// the contract "the backtrack hits regardless of the repo directory name".
 //
-// 病根:开发态从仓副本跑控制面时,副本目录不一定叫 daedalus-core
-// (~/daedalus-e2e/core 这类命名很常见),只认 daedalus-core/ 前缀的候选会
-// 全部落空 → ErrNotFound → 控制面 fail-closed 拒跑,验收被迫改用
-// DAEDALUS_POLICY_PATH 手工指路径,等于"验的是手工指的文件,不是真生产策略"。
+// Root cause: running the control plane from a repo copy in development does
+// not guarantee the copy directory is called daedalus-core (~/daedalus-e2e/core
+// and the like are common), so a candidate that only accepts the daedalus-core/
+// prefix misses everything → ErrNotFound → the control plane fails closed and
+// refuses to run, and acceptance is forced to point DAEDALUS_POLICY_PATH by
+// hand — which means "verifying the hand-pointed file, not the real production
+// policy".
 //
-// 三个用例分别钉:新候选生效(改名仓能命中)、缺失仍 fail-closed(不退化成内置
-// 默认)、旧候选优先级不变(向后兼容)。
+// The three cases pin respectively: the new candidate works (a renamed repo
+// hits), a missing file still fails closed (no degradation to the built-in
+// default), and the old candidate's priority is unchanged (backward
+// compatibility).
 package policy_test
 
 import (
@@ -19,10 +25,13 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/policy"
 )
 
-// chdir 切换工作目录,并在测试结束(含 panic/Fatal)时还原。
+// chdir switches the working directory and restores it when the test ends
+// (including on panic/Fatal).
 //
-// 用 t.Cleanup 而不是 t.Chdir:Cleanup 是 LIFO,t.TempDir 的删除回调先注册、
-// 本还原后注册,故还原先跑,不会出现"在待删目录里删目录"的失败。
+// It uses t.Cleanup instead of t.Chdir: cleanups run LIFO, and t.TempDir's
+// removal callback is registered first while this restore is registered later,
+// so the restore runs first and never tries to delete a directory from inside
+// the directory being deleted.
 func chdir(t *testing.T, dir string) {
 	t.Helper()
 	prev, err := os.Getwd()
@@ -39,8 +48,9 @@ func chdir(t *testing.T, dir string) {
 	})
 }
 
-// skipIfProductionPolicyPresent 在真机(已装 /opt/daedalus/shared/policy.toml)
-// 上跳过回溯演练:生产路径优先于开发态回溯,演练无意义。
+// skipIfProductionPolicyPresent skips the backtracking drill on a real machine
+// (where /opt/daedalus/shared/policy.toml is installed): the production path
+// outranks the development-time backtrack, so the drill would be meaningless.
 func skipIfProductionPolicyPresent(t *testing.T) {
 	t.Helper()
 	if st, err := os.Stat(policy.ProductionPath); err == nil && !st.IsDir() {
@@ -48,7 +58,8 @@ func skipIfProductionPolicyPresent(t *testing.T) {
 	}
 }
 
-// writePolicyFixture 把生产一致的夹具写到 dst(含父目录),返回 dst。
+// writePolicyFixture writes the production-consistent fixture to dst (creating
+// the parent directories) and returns dst.
 func writePolicyFixture(t *testing.T, dst string) string {
 	t.Helper()
 	data, err := os.ReadFile(testdataPath(t, "policy.toml"))
@@ -64,22 +75,26 @@ func writePolicyFixture(t *testing.T, dst string) string {
 	return dst
 }
 
-// TestLoad_RenameIndependentRepoLayout 是本次修复的主验收:
-// 仓副本目录改名(此处叫 whatever)后,开发态回溯仍必须命中仓内
-// files/system/opt/daedalus/shared/policy.toml。
+// TestLoad_RenameIndependentRepoLayout is the main acceptance of this fix:
+// after the repo copy directory is renamed (called whatever here), the
+// development-time backtrack must still hit the repo's
+// files/system/opt/daedalus/shared/policy.toml.
 //
-// 改前该用例必然红:候选只有 daedalus-core/... 与 testdata/policy.toml,
-// 从 whatever/sub 逐级上溯到根都匹配不到 → ErrNotFound。
+// Before the fix this case was necessarily red: the only candidates were
+// daedalus-core/... and testdata/policy.toml, and walking up from
+// whatever/sub to the root matched neither → ErrNotFound.
 func TestLoad_RenameIndependentRepoLayout(t *testing.T) {
 	skipIfProductionPolicyPresent(t)
 	t.Setenv(policy.EnvPolicyPath, "")
 
 	root := t.TempDir()
-	// 故意不叫 daedalus-core:这是病根场景的最小复刻。
+	// Deliberately not called daedalus-core: the minimal reproduction of the
+	// root-cause scenario.
 	repo := filepath.Join(root, "whatever")
 	want := writePolicyFixture(t, filepath.Join(repo, "files", "system", "opt", "daedalus", "shared", "policy.toml"))
 
-	// 从仓内子目录启动:控制面真实起点是某个子目录,不是仓根。
+	// Start from a subdirectory inside the repo: the control plane's real
+	// starting point is some subdirectory, not the repo root.
 	sub := filepath.Join(repo, "sub")
 	if err := os.MkdirAll(sub, 0o755); err != nil {
 		t.Fatalf("建子目录失败: %v", err)
@@ -103,9 +118,10 @@ func TestLoad_RenameIndependentRepoLayout(t *testing.T) {
 	}
 }
 
-// TestLoad_NoCandidateFailClosed 锁住 fail-closed:任何候选都不存在时,
-// Load 必须返回 ErrNotFound 哨兵,绝不悄悄换成内置 Default()
-// (否则"生产策略没被验"会伪装成"验过了")。
+// TestLoad_NoCandidateFailClosed pins fail-closed: when no candidate exists,
+// Load must return the ErrNotFound sentinel and never silently swap in the
+// built-in Default() (otherwise "the production policy was not verified" would
+// masquerade as "it was verified").
 func TestLoad_NoCandidateFailClosed(t *testing.T) {
 	skipIfProductionPolicyPresent(t)
 	t.Setenv(policy.EnvPolicyPath, "")
@@ -116,28 +132,33 @@ func TestLoad_NoCandidateFailClosed(t *testing.T) {
 	}
 	chdir(t, empty)
 
-	// 显式路径注入清空后才轮到回溯;此处连 testdata 也不存在。
+	// The explicit-path injection is cleared, so the backtrack runs; even
+	// testdata does not exist here.
 	if _, err := policy.Load(""); !errors.Is(err, policy.ErrNotFound) {
 		t.Fatalf("全缺失必须返回 ErrNotFound(fail-closed), got %v", err)
 	}
 
-	// 报错文案必须给出解法:调用方可自带 DAEDALUS_POLICY_PATH。
+	// The error text must give the remedy: the caller can supply
+	// DAEDALUS_POLICY_PATH.
 	_, err := policy.Load("")
 	if err == nil || !strings.Contains(err.Error(), policy.EnvPolicyPath) {
 		t.Errorf("ErrNotFound 文案未提示解法 %s: %v", policy.EnvPolicyPath, err)
 	}
 }
 
-// TestLoad_LegacyCrossRepoCandidateStillWins 锁住向后兼容:
-// 老布局(仓副本仍叫 daedalus-core)必须继续命中原候选,且**优先于**
-// 与仓名无关的新候选——否则既有多仓工作流会静默换源。
+// TestLoad_LegacyCrossRepoCandidateStillWins pins backward compatibility: the
+// old layout (repo copy still called daedalus-core) must keep hitting the old
+// candidate, and it takes **priority over** the repo-name-independent new
+// candidate — otherwise existing multi-repo workflows would silently switch
+// source.
 func TestLoad_LegacyCrossRepoCandidateStillWins(t *testing.T) {
 	skipIfProductionPolicyPresent(t)
 	t.Setenv(policy.EnvPolicyPath, "")
 
 	root := t.TempDir()
 	legacy := writePolicyFixture(t, filepath.Join(root, "daedalus-core", "files", "system", "opt", "daedalus", "shared", "policy.toml"))
-	// 同时在仓根放一份新候选形态:若顺序写反,下面就会命中它。
+	// Also place a new-candidate-shaped copy at the repo root: if the order were
+	// reversed, the assertion below would hit it instead.
 	writePolicyFixture(t, filepath.Join(root, "files", "system", "opt", "daedalus", "shared", "policy.toml"))
 
 	chdir(t, root)

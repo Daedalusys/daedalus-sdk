@@ -11,14 +11,15 @@ import (
 
 const goldenFile = "testdata/golden.jsonl"
 
-// sha256Hex 独立参考实现(仅测试断言用)。
+// sha256Hex is an independent reference implementation (for test assertions
+// only).
 func sha256Hex(t *testing.T, payload string) string {
 	t.Helper()
 	sum := sha256.Sum256([]byte(payload))
 	return hex.EncodeToString(sum[:])
 }
 
-// readGolden 返回金样文件的非空行列表。
+// readGolden returns the non-empty lines of the golden file.
 func readGolden(t *testing.T) []string {
 	t.Helper()
 	data, err := os.ReadFile(goldenFile)
@@ -34,9 +35,10 @@ func readGolden(t *testing.T) []string {
 	return lines
 }
 
-// TestGolden_ReplayEachEntryHash 逐条重放金样向量:
-// Go ComputeEntryHash(timestamp, identity, tool, args_str, outcome, prev_hash)
-// 必须与文件内 entry_hash 逐字节相等; 同时断言整行重序列化字节一致。
+// TestGolden_ReplayEachEntryHash replays the golden vectors one by one:
+// Go's ComputeEntryHash(timestamp, identity, tool, args_str, outcome, prev_hash)
+// must equal the entry_hash in the file byte for byte; it also asserts that
+// re-serializing the whole line yields identical bytes.
 func TestGolden_ReplayEachEntryHash(t *testing.T) {
 	lines := readGolden(t)
 	if len(lines) < 10 {
@@ -62,14 +64,16 @@ func TestGolden_ReplayEachEntryHash(t *testing.T) {
 			t.Fatalf("第 %d 行 entry_hash 不符:\n  python=%s\n  go    =%s\n  args_str=%s",
 				i+1, wantHash, got, args.ArgsString())
 		}
-		// 整行(默认分隔符 sort_keys)必须与 Python 原文逐字节一致 → 证明序列化器兼容。
+		// The whole line (default separators, sort_keys) must be byte-identical
+		// to the Python original → proof that the serializer is compatible.
 		if re := encodeValue(v, modeLine).String(); re != line {
 			t.Fatalf("第 %d 行重序列化不符:\n  文件=%s\n  Go  =%s", i+1, line, re)
 		}
 	}
 }
 
-// TestGolden_HashChainContinuity 断言 prev_hash 递推 + 创世 "0"*64。
+// TestGolden_HashChainContinuity asserts the prev_hash progression and the
+// "0"*64 genesis.
 func TestGolden_HashChainContinuity(t *testing.T) {
 	lines := readGolden(t)
 	prev := GenesisHash
@@ -87,7 +91,8 @@ func TestGolden_HashChainContinuity(t *testing.T) {
 	}
 }
 
-// TestVerify_GoldenFile 端到端: Verify 对金样全链通过且条数正确。
+// TestVerify_GoldenFile is the end-to-end check: Verify passes on the whole
+// golden chain and reports the right record count.
 func TestVerify_GoldenFile(t *testing.T) {
 	n, err := Verify(goldenFile)
 	if err != nil {
@@ -98,7 +103,8 @@ func TestVerify_GoldenFile(t *testing.T) {
 	}
 }
 
-// TestVerify_DetectsTamperAndChainBreak 篡改字段与剪断链接均须报错。
+// TestVerify_DetectsTamperAndChainBreak: a tampered field and a cut link must
+// both raise an error.
 func TestVerify_DetectsTamperAndChainBreak(t *testing.T) {
 	t.Run("篡改第2行outcome", func(t *testing.T) {
 		p := copyGoldenToTemp(t)
@@ -138,8 +144,9 @@ func copyGoldenToTemp(t *testing.T) string {
 	return p
 }
 
-// TestGolden_HashComparisonTable 打印 Python 产出 entry_hash 与 Go 重算值的
-// 逐条对照表(至少覆盖 3 条, 含 CJK 行), 作为证据链的可视化对照。
+// TestGolden_HashComparisonTable prints a per-record comparison table of the
+// Python-produced entry_hash and the Go-recomputed value (covering at least 3
+// records, including a CJK line) as a visual cross-check of the evidence chain.
 func TestGolden_HashComparisonTable(t *testing.T) {
 	for i, line := range readGolden(t) {
 		v, err := ParseValue(line)

@@ -15,7 +15,8 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/policy"
 )
 
-// TestResolvePath_EnvOverride 证明 DAEDALUS_POLICY_PATH 是最高优先级注入口。
+// TestResolvePath_EnvOverride proves DAEDALUS_POLICY_PATH is the highest
+// priority injection point.
 func TestResolvePath_EnvOverride(t *testing.T) {
 	t.Setenv(policy.EnvPolicyPath, testdataPath(t, "valid.toml"))
 	p, err := policy.Load("")
@@ -27,9 +28,10 @@ func TestResolvePath_EnvOverride(t *testing.T) {
 	}
 }
 
-// TestResolvePath_DevFallback 证明开发态自 cwd 逐级上溯命中候选列表
-// (DevRelPaths)中的策略文件,且解析出的策略值与 Default() 逐项一致
-// (单一事实源与兜底值零漂移)。
+// TestResolvePath_DevFallback proves the development-time walk up from cwd
+// hits a policy file in the candidate list (DevRelPaths) and that the parsed
+// policy values agree item by item with Default() (zero drift between the
+// single source of truth and the fallback).
 func TestResolvePath_DevFallback(t *testing.T) {
 	t.Setenv(policy.EnvPolicyPath, "")
 	st, err := os.Stat(policy.ProductionPath)
@@ -57,19 +59,22 @@ func TestResolvePath_DevFallback(t *testing.T) {
 	assertPolicyEqual(t, p, policy.Default(), "policy.toml vs Default()")
 }
 
-// TestResolvePath_CrossRepoLayout 覆盖 DevRelPaths 两个候选都命中的场景
-// (验收:mono-repo 与 post-split 两种布局至少命中一个):
-//  1. CWD 级 testdata 优先:Go test binary 的 CWD = 包目录,testdata/ 在
-//     level 1 即命中(实际优先级高于跨仓候选);
-//  2. walk-up 跨仓平级命中:嵌套子目录逐级上溯到含
-//     daedalus-core/files/system/opt/daedalus/shared/policy.toml 的根。
+// TestResolvePath_CrossRepoLayout covers the scenarios where both DevRelPaths
+// candidates hit (acceptance: the mono-repo and post-split layouts hit at least
+// one):
+//  1. CWD-level testdata wins: a Go test binary's CWD is the package directory,
+//     so testdata/ hits at level 1 (effectively outranking the cross-repo
+//     candidates);
+//  2. walk-up cross-repo sibling hit: a nested subdirectory walks up to the
+//     root containing daedalus-core/files/system/opt/daedalus/shared/policy.toml.
 func TestResolvePath_CrossRepoLayout(t *testing.T) {
 	t.Setenv(policy.EnvPolicyPath, "")
 	st, err := os.Stat(policy.ProductionPath)
 	if err == nil && !st.IsDir() {
 		t.Skipf("本机存在 %s,无法演练开发态回溯", policy.ProductionPath)
 	}
-	// 生产一致副本(testdata/policy.toml)作为两个布局的夹具内容来源。
+	// The production-consistent copy (testdata/policy.toml) is the fixture
+	// content source for both layouts.
 	src := testdataPath(t, "policy.toml")
 	data, err := os.ReadFile(src)
 	if err != nil {
@@ -105,7 +110,8 @@ func TestResolvePath_CrossRepoLayout(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(prod, "policy.toml"), data, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		// 嵌套到深层子目录,验证逐级上溯(每层 dir × 每个候选)。
+		// Nest into a deep subdirectory to verify the level-by-level walk (each
+		// dir level × each candidate).
 		nested := filepath.Join(root, "a", "b", "c")
 		if err := os.MkdirAll(nested, 0o755); err != nil {
 			t.Fatal(err)

@@ -1,10 +1,12 @@
 package audit
 
-// segments.go —— Rotate/Prune 用的段扫描 / 命名 / 原子写工具。
+// segments.go — segment scanning / naming / atomic-write helpers for
+// Rotate/Prune.
 //
-// 段文件命名:`audit.jsonl.<YYYYMMDDTHHMMSS.ffffffZ>.jsonl[.gz]`,时间戳取自
-// 段最后一条记录的 timestamp(RFC3339Nano)。本文件负责"从路径解析出时间戳"
-// 与"为新段挑一个唯一名"。
+// Segment file naming: `audit.jsonl.<YYYYMMDDTHHMMSS.ffffffZ>.jsonl[.gz]`,
+// with the timestamp taken from the segment's last record's timestamp
+// (RFC3339Nano). This file parses a timestamp out of a path and picks a unique
+// name for a new segment.
 
 import (
 	"bufio"
@@ -18,8 +20,8 @@ import (
 	"time"
 )
 
-// segScan 是一个段的扫描结果。TxLast 是"末次出现的 entry_hash per txID" 映射,
-// 供 Prune 算 inherited_tx 用。
+// segScan is the scan result of one segment. TxLast maps each txID to the
+// entry_hash of its last occurrence, used by Prune to compute inherited_tx.
 type segScan struct {
 	FirstPrev     string
 	Last          string
@@ -29,7 +31,7 @@ type segScan struct {
 	TxLast        map[string]string
 }
 
-// bones 返回 ledger 用 PrunedSegment 视图。
+// bones returns the PrunedSegment view used by the ledger.
 func (s segScan) bones(name string) PrunedSegment {
 	return PrunedSegment{
 		File:          name,
@@ -40,7 +42,8 @@ func (s segScan) bones(name string) PrunedSegment {
 	}
 }
 
-// scanSegment 正向扫描一段文件(可读)。无链校验,只取元数据。
+// scanSegment scans one segment file (readable) forward. No chain verification,
+// metadata only.
 func scanSegment(path string) (segScan, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -50,7 +53,8 @@ func scanSegment(path string) (segScan, error) {
 	return scanSegmentFileHandle(f)
 }
 
-// scanSegmentFileHandle 从 fd 起点正向扫描。Rotate 拿到 flock 后的 fd 后调用。
+// scanSegmentFileHandle scans forward from the start of the fd. Rotate calls it
+// with the fd after acquiring flock.
 func scanSegmentFileHandle(f *os.File) (segScan, error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return segScan{}, err
@@ -92,8 +96,9 @@ func scanSegmentFileHandle(f *os.File) (segScan, error) {
 	return s, nil
 }
 
-// archiveSegmentName 从段最后一条 timestamp 构造段名;若时间戳缺失/非法,落 opts.Now。
-// 格式:YYYYMMDDTHHMMSS.ffffffZ。
+// archiveSegmentName builds the segment name from the segment's last
+// timestamp; when the timestamp is missing or malformed it falls back to
+// opts.Now. Format: YYYYMMDDTHHMMSS.ffffffZ.
 func archiveSegmentName(lastTS string, fallback time.Time) string {
 	if lastTS != "" {
 		if t, err := time.Parse(time.RFC3339Nano, lastTS); err == nil {
@@ -103,8 +108,8 @@ func archiveSegmentName(lastTS string, fallback time.Time) string {
 	return fallback.UTC().Format("20060102T150405.000000Z")
 }
 
-// segmentTime 从段路径解析时间戳;失败返 false。
-// 名形如 `audit.jsonl.20260101T000000.000000Z.jsonl[.gz]`。
+// segmentTime parses the timestamp out of a segment path; false on failure.
+// Names look like `audit.jsonl.20260101T000000.000000Z.jsonl[.gz]`.
 func segmentTime(p string) (time.Time, bool) {
 	name := filepath.Base(p)
 	for _, suf := range []string{".jsonl.gz", ".jsonl"} {
@@ -125,7 +130,8 @@ func segmentTime(p string) (time.Time, bool) {
 	return t, true
 }
 
-// uniquePath 若 p 已存在,加 -NN 后缀找首个未占用。
+// uniquePath returns p when free, otherwise adds a -NN suffix and picks the
+// first unused name.
 func uniquePath(p string) string {
 	if _, err := os.Stat(p); err != nil {
 		return p
@@ -141,8 +147,9 @@ func uniquePath(p string) string {
 	return p
 }
 
-// reconcileArchive 把 archive 中未压缩的 .jsonl 压成 .jsonl.gz,删未压缩原件;
-// 同名 .jsonl + .jsonl.gz 并存时以 .gz 为准(启动期自愈)。
+// reconcileArchive compresses the uncompressed .jsonl files in archive into
+// .jsonl.gz and deletes the uncompressed originals; when both .jsonl and
+// .jsonl.gz exist under the same name, .gz wins (start-up self-healing).
 func reconcileArchive(dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -155,15 +162,14 @@ func reconcileArchive(dir string) error {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
 			continue
 		}
-		base := e.Name() // 形如 audit.jsonl.<ts>.jsonl
+		base := e.Name() // e.g. audit.jsonl.<ts>.jsonl
 		gzPath := filepath.Join(dir, base+".gz")
 		plain := filepath.Join(dir, base)
-		// 已有 .gz 同伴 → 删未压缩
+		// An existing .gz companion → delete the uncompressed copy.
 		if _, err := os.Stat(gzPath); err == nil {
 			_ = os.Remove(plain)
 			continue
 		}
-		// 压。
 		if err := gzipFile(plain, gzPath); err != nil {
 			return err
 		}
@@ -174,7 +180,7 @@ func reconcileArchive(dir string) error {
 	return syncDir(dir)
 }
 
-// gzipFile 把 plainPath 压缩到 gzPath(原子:temp + rename)。
+// gzipFile compresses plainPath into gzPath (atomic: temp + rename).
 func gzipFile(plainPath, gzPath string) error {
 	tmp := gzPath + ".tmp"
 	src, err := os.Open(plainPath)
@@ -210,7 +216,8 @@ func gzipFile(plainPath, gzPath string) error {
 	return os.Rename(tmp, gzPath)
 }
 
-// writeFileAtomic 写文件:temp+fsync+rename+fsync 父目录。
+// writeFileAtomic writes a file: temp + fsync + rename + fsync the parent
+// directory.
 func writeFileAtomic(path string, data []byte) error {
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o640); err != nil {
@@ -223,7 +230,7 @@ func writeFileAtomic(path string, data []byte) error {
 	return syncDir(filepath.Dir(path))
 }
 
-// syncDir fsync 目录(对创建/rename 的元数据落盘至关重要)。
+// syncDir fsyncs a directory (critical for persisting create/rename metadata).
 func syncDir(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {

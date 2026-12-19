@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// noopAttrs 取代 chattr;免 root 即可完成"轮转 + 复原"路径。
+// noopAttrs replaces chattr so the "rotate + restore" path runs without root.
 type noopAttrs struct{}
 
 func (noopAttrs) HasAppend(string) (bool, error) { return false, nil }
@@ -23,12 +23,14 @@ func withFakeAttrs(t *testing.T) {
 	t.Cleanup(func() { SetAppendOnlyOps(orig) })
 }
 
-// TestRotate_RealAppendOnlyInode 走**完整 Rotate 路径**且**不换 attrs 实现**,
-// 让默认的 xattrOps 在真 +a inode 上跑一遍。
+// TestRotate_RealAppendOnlyInode walks the **full Rotate path** with the
+// **real attrs implementation**, so the default xattrOps runs once on a real
+// +a inode.
 //
-// 上面所有 Rotate 用例都注入 noopAttrs,FS_IOC_SETFLAGS 因此从未被触达 ——
-// 这正是"清 append-only 必失败"能潜伏到真机日志长大后才暴露的原因。
-// 非 root 或 fs 不支持 FS_APPEND_FL 时 skip。
+// All the Rotate cases above inject noopAttrs, so FS_IOC_SETFLAGS was never
+// reached — exactly why "clearing append-only always fails" could stay latent
+// until a real machine's log grew.
+// Skipped when not root or when the fs does not support FS_APPEND_FL.
 func TestRotate_RealAppendOnlyInode(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("FS_APPEND_FL 需要 CAP_LINUX_IMMUTABLE(root);non-root 环境 skip")
@@ -49,8 +51,9 @@ func TestRotate_RealAppendOnlyInode(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "audit.jsonl")
 	ar := filepath.Join(dir, "archive")
-	// 真 +a 文件不可 unlink,t.TempDir 的清理会 EPERM;先清属性再让它删。
-	// 本 cleanup 注册在 t.TempDir 之后 → LIFO 下先执行。
+	// A real +a file cannot be unlinked, so cleaning up t.TempDir would EPERM;
+	// clear the attribute first and let the cleanup delete it.
+	// This cleanup is registered after t.TempDir → under LIFO it runs first.
 	t.Cleanup(func() {
 		_ = ops.ClearAppend(p)
 		entries, _ := os.ReadDir(ar)
@@ -72,7 +75,7 @@ func TestRotate_RealAppendOnlyInode(t *testing.T) {
 		t.Fatalf("真 +a inode 上轮转失败(清 append-only 那一步): rotated=%v err=%v", rotated, err)
 	}
 
-	// 归档段真的产出了,不是"中止后什么都没做"。
+	// The archive segment really exists, not "aborted and did nothing".
 	entries, err := os.ReadDir(ar)
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +89,8 @@ func TestRotate_RealAppendOnlyInode(t *testing.T) {
 	if gzName == "" {
 		t.Fatalf("归档目录里没有 .jsonl.gz,实得 %v", entries)
 	}
-	// 新建的活跃文件重新带上 +a(轮转末尾的"尽力恢复"须真的成功)。
+	// The newly created active file carries +a again (the rotation's "best effort
+	// restore" must actually succeed).
 	has, herr := ops.HasAppend(p)
 	if herr != nil {
 		t.Fatalf("轮转后 HasAppend 失败: %v", herr)
@@ -136,7 +140,7 @@ func TestRotate_BasicFlow_ArchiveAndTailAndChain(t *testing.T) {
 	if !strings.HasSuffix(entries[0].Name(), ".jsonl.gz") {
 		t.Fatalf("应为 .jsonl.gz, got %s", entries[0].Name())
 	}
-	// 解压校验
+	// Decompress and check.
 	gz, _ := os.Open(filepath.Join(ar, entries[0].Name()))
 	defer gz.Close()
 	zr, _ := gzip.NewReader(gz)
@@ -153,17 +157,17 @@ func TestRotate_BasicFlow_ArchiveAndTailAndChain(t *testing.T) {
 	if strings.Count(strings.Join(gotLines, ""), "\n") != 3 {
 		t.Fatalf("归档段应含 3 条记录, got %q", gotLines)
 	}
-	// .tail 存在并等于 prev
+	// .tail exists and equals prev.
 	tail, _ := os.ReadFile(TailPath(p))
 	if strings.SplitN(strings.TrimSpace(string(tail)), "\n", 2)[0] != prev {
 		t.Fatalf("tail 内容错: %s", tail)
 	}
-	// 再写一条:链续
+	// Write one more record: the chain continues.
 	rec, _ := LogAudit(Entry{Tool: "t", LogPath: p})
 	if rec.PrevHash != prev {
 		t.Fatalf("链应续接: prev=%s want %s", rec.PrevHash, prev)
 	}
-	// VerifyChain 跨段
+	// VerifyChain across segments.
 	n2, err := VerifyChain(p, ar)
 	if err != nil {
 		t.Fatal(err)
@@ -188,7 +192,7 @@ func TestPrune_WritesLedgerAndKeepsChain(t *testing.T) {
 	manualRotateForTest(t, p, ar, "audit.jsonl.20260102T000000.000000Z")
 	LogAudit(Entry{Tool: "t", LogPath: p})
 
-	// 全部 prune(Now 远在 1/1 之后,RetainDays=0)
+	// Prune everything (Now is well after 1/1, RetainDays=0)
 	pruned, err := Prune(PruneOptions{ArchiveDir: ar, RetainDays: 30, Now: time.Date(2026, 2, 15, 0, 0, 0, 0, time.UTC)})
 	if err != nil {
 		t.Fatal(err)
@@ -206,7 +210,7 @@ func TestPrune_WritesLedgerAndKeepsChain(t *testing.T) {
 	if gzs != 0 {
 		t.Fatalf("应全删, 剩余 gz=%d", gzs)
 	}
-	// ledger 1 行
+	// The ledger has 1 line.
 	lb, err := os.ReadFile(filepath.Join(ar, "pruned.jsonl"))
 	if err != nil {
 		t.Fatal(err)
@@ -214,7 +218,7 @@ func TestPrune_WritesLedgerAndKeepsChain(t *testing.T) {
 	if strings.Count(string(lb), "\n") < 1 {
 		t.Fatalf("ledger 应至少 1 行: %q", lb)
 	}
-	// VerifyChain 通过
+	// VerifyChain passes.
 	n, err := VerifyChain(p, ar)
 	if err != nil {
 		t.Fatalf("VerifyChain: %v", err)
@@ -224,8 +228,9 @@ func TestPrune_WritesLedgerAndKeepsChain(t *testing.T) {
 	}
 }
 
-// TestReconcileArchive_CompressesOrphanJSONL:Rotate 崩溃留下的未压缩 .jsonl
-// (无 .gz 同伴)应被 reconcile 压成 .gz 并删除原件。
+// TestReconcileArchive_CompressesOrphanJSONL: an uncompressed .jsonl left
+// behind by a Rotate crash (no .gz companion) must be compressed to .gz by
+// reconcile, with the original deleted.
 func TestReconcileArchive_CompressesOrphanJSONL(t *testing.T) {
 	dir := t.TempDir()
 	ar := filepath.Join(dir, "archive")

@@ -1,14 +1,17 @@
 package audit
 
-// openlog.go —— 跨"活跃文件 + archive 目录"的只读迭代器。
+// openlog.go — read-only iterator across the "active file + archive directory".
 //
-// 轮转把旧段 rename 进 <dir(logPath)>/archive/ 并(异步)gzip。读侧消费者
-// (daedalus-tx 的 scanTxTail、daedalus-trace 的回放、VerifyChain)必须能透明
-// 跨段读取,否则轮转一上线就读不到历史。
+// Rotation renames old segments into <dir(logPath)>/archive/ and (asynchronously)
+// gzips them. Read-side consumers (daedalus-tx's scanTxTail, daedalus-trace's
+// replay, VerifyChain) must be able to read across segments transparently;
+// otherwise they would see no history once rotation goes live.
 //
-// 段定序约定:归档文件名形如 `audit.jsonl.<UTC时间戳>.jsonl[.gz]`。OpenLog 仅
-// 按文件名字典序排列(时间戳零填充 → 与写入序一致);VerifyChain 走内容链定序
-// (见 verifychain.go),两者互不依赖。
+// Segment ordering convention: archive files are named
+// `audit.jsonl.<UTC timestamp>.jsonl[.gz]`. OpenLog orders by filename
+// lexicographic order only (zero-padded timestamps → same as write order);
+// VerifyChain orders by the content chain (see verifychain.go). The two do not
+// depend on each other.
 
 import (
 	"bufio"
@@ -21,28 +24,34 @@ import (
 	"strings"
 )
 
-// LogOrder 决定 OpenLog 的遍历方向。
+// LogOrder selects OpenLog's traversal direction.
 type LogOrder int
 
 const (
-	// OldestFirst:最老归档段 → 最新归档段 → 活跃文件。回放/校验用。
+	// OldestFirst: oldest archive segment → newest archive segment → active
+	// file. For replay/verification.
 	OldestFirst LogOrder = iota
-	// NewestFirst:活跃文件 → 最新归档段 → 最老归档段。事务链尾查找用(短路最新段)。
+	// NewestFirst: active file → newest archive segment → oldest archive
+	// segment. For tx chain-tail lookups (short-circuits at the newest segment).
 	NewestFirst
 )
 
-// LogReader 是跨段记录迭代器。Next 返回下一条记录;流尽返回 io.EOF。
-// 遇到不可解析的非空行返回(非 EOF)错误但游标已前进,宽容调用方可 continue。
+// LogReader is a cross-segment record iterator. Next returns the next record;
+// io.EOF when the stream is exhausted.
+// An unparseable non-empty line returns a (non-EOF) error but the cursor has
+// advanced, so a tolerant caller may continue.
 type LogReader interface {
 	Next() (Record, error)
 	Close() error
 }
 
-// maxLogLineBytes 与 Verify 同参:审计行可能含长 args,单行上限 4 MiB。
+// maxLogLineBytes shares Verify's limit: an audit line may carry long args, so
+// the per-line cap is 4 MiB.
 const maxLogLineBytes = 4 * 1024 * 1024
 
-// OpenLog 返回 logPath 的记录迭代器,自动纳入 <dir(logPath)>/archive/ 下的归档段。
-// archive 目录不存在/为空时只迭代活跃文件。
+// OpenLog returns a record iterator for logPath that automatically includes the
+// archive segments under <dir(logPath)>/archive/.
+// When the archive directory is absent or empty it iterates the active file only.
 func OpenLog(logPath string, order LogOrder) (LogReader, error) {
 	base := filepath.Base(logPath) // e.g. "audit.jsonl"
 	segs, err := listArchiveSegments(filepath.Join(filepath.Dir(logPath), "archive"), base)
@@ -50,7 +59,8 @@ func OpenLog(logPath string, order LogOrder) (LogReader, error) {
 		return nil, err
 	}
 	if len(segs) == 0 {
-		// 无归档:活跃文件必须存在(否则与旧单文件读一致地报错,而非静默空)。
+		// No archive: the active file must exist (otherwise fail like the old
+		// single-file reader rather than silently returning nothing).
 		if _, serr := os.Stat(logPath); serr != nil {
 			return nil, fmt.Errorf("audit: 打开日志失败: %w", serr)
 		}
@@ -69,11 +79,12 @@ func OpenLog(logPath string, order LogOrder) (LogReader, error) {
 	return &multiReader{paths: paths}, nil
 }
 
-// listArchiveSegments 列出归档段,按 base 名升序;同段 .jsonl 与 .jsonl.gz 并存时
-// 取 .gz(压缩完成的版本)。目录不存在 → (nil, nil)。只接受以 logBase+"." 开头
-// 的段文件(例 "audit.jsonl.2026...jsonl.gz"),排除任何 ledger / 状态 / 随机文件
-// —— 旧过滤用 "含 .jsonl. 中缀",会被 "pruned.jsonl.gz" 误判为段(因其亦含
-// .jsonl. 子串)。
+// listArchiveSegments lists archive segments ascending by base name; when both
+// .jsonl and .jsonl.gz exist for the same segment it takes the .gz (the
+// finished compression). A missing directory yields (nil, nil). Only files
+// starting with logBase+"." are accepted (e.g. "audit.jsonl.2026...jsonl.gz"),
+// excluding any ledger / state / random file — the old filter matched the
+// ".jsonl." substring and misclassified "pruned.jsonl.gz" as a segment.
 func listArchiveSegments(dir string, logBase string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -88,8 +99,6 @@ func listArchiveSegments(dir string, logBase string) ([]string, error) {
 			continue
 		}
 		name := e.Name()
-		// 只收以 logBase+"." 开头的段文件(例 "audit.jsonl.2026...jsonl.gz")。
-		// 旧过滤用 ".jsonl." 中缀,会被 "pruned.jsonl.gz"(亦含该子串)误判为段。
 		if !strings.HasPrefix(name, logBase+".") {
 			continue
 		}
@@ -102,7 +111,7 @@ func listArchiveSegments(dir string, logBase string) ([]string, error) {
 		default:
 			continue
 		}
-		// 同一 base:优先 .gz;已存 .gz 时不回退 .jsonl。
+		// Same base: prefer .gz; once .gz is stored, never fall back to .jsonl.
 		if prev, ok := byBase[base]; ok && strings.HasSuffix(prev, ".gz") {
 			continue
 		}
@@ -120,7 +129,8 @@ func listArchiveSegments(dir string, logBase string) ([]string, error) {
 	return out, nil
 }
 
-// openSegment 打开一个归档段(自动识别 .gz),返回可读流。
+// openSegment opens one archive segment (auto-detecting .gz) and returns a
+// readable stream.
 func openSegment(path string) (io.ReadCloser, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -148,7 +158,7 @@ func (g *gzSegment) Close() error {
 	return g.f.Close()
 }
 
-// multiReader 顺序读 paths 里的段;每段一个 bufio.Scanner。
+// multiReader reads the segments in paths in order; one bufio.Scanner per segment.
 type multiReader struct {
 	paths   []string
 	idx     int

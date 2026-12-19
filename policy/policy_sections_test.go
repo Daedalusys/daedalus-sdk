@@ -16,10 +16,12 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/shellpolicy"
 )
 
-// TestPolicy_ObjectModel 锁定 [objectmodel] 段的端到端解析:
-// 夹具(valid.toml)与仓库真实 shared/policy.toml(经 ResolvePath 开发态回溯,
-// 命中 testdata/policy.toml 生产一致副本)
-// 都必须把 enabled_kinds 解进 Policy.ObjectModel,且真实策略与 Default() 零漂移。
+// TestPolicy_ObjectModel pins the end-to-end parsing of the [objectmodel]
+// section: both the fixture (valid.toml) and the repo's real shared/policy.toml
+// (via ResolvePath's development-time backtrack, hitting the
+// testdata/policy.toml production-consistent copy) must decode enabled_kinds
+// into Policy.ObjectModel, and the real policy must have zero drift from
+// Default().
 func TestPolicy_ObjectModel(t *testing.T) {
 	p, err := policy.Load(testdataPath(t, "valid.toml"))
 	if err != nil {
@@ -54,8 +56,9 @@ func TestPolicy_ObjectModel(t *testing.T) {
 	}
 }
 
-// TestPolicy_ObjectModel_RejectsEmpty 锁定 fail-closed:空 enabled_kinds
-// 列表视为损坏策略,Load 必须点名 objectmodel.enabled_kinds 拒绝。
+// TestPolicy_ObjectModel_RejectsEmpty pins fail-closed: an empty enabled_kinds
+// list counts as a damaged policy, and Load must reject it naming
+// objectmodel.enabled_kinds.
 func TestPolicy_ObjectModel_RejectsEmpty(t *testing.T) {
 	_, err := policy.Load(testdataPath(t, "objectmodel_empty.toml"))
 	if err == nil {
@@ -66,8 +69,9 @@ func TestPolicy_ObjectModel_RejectsEmpty(t *testing.T) {
 	}
 }
 
-// TestPolicy_ObjectModel_RejectsMissingSection 锁定:文件存在但 [objectmodel]
-// 段整体缺失同样属于损坏策略(与其他必需列表同等的 fail-closed 语义)。
+// TestPolicy_ObjectModel_RejectsMissingSection pins: a file that exists but
+// wholly lacks the [objectmodel] section is likewise a damaged policy (the
+// same fail-closed semantic as the other required lists).
 func TestPolicy_ObjectModel_RejectsMissingSection(t *testing.T) {
 	_, err := policy.Load(testdataPath(t, "objectmodel_missing.toml"))
 	if err == nil {
@@ -78,8 +82,9 @@ func TestPolicy_ObjectModel_RejectsMissingSection(t *testing.T) {
 	}
 }
 
-// TestPolicy_ObjectModel_UnknownKeyRejected 证明新增解码字段没有旁路
-// undecoded-keys 防线:[objectmodel] 内的拼写错误键仍被拒绝。
+// TestPolicy_ObjectModel_UnknownKeyRejected proves the newly decoded fields do
+// not bypass the undecoded-keys defense: a typo'd key inside [objectmodel] is
+// still rejected.
 func TestPolicy_ObjectModel_UnknownKeyRejected(t *testing.T) {
 	_, err := policy.Load(testdataPath(t, "objectmodel_unknown_key.toml"))
 	if err == nil {
@@ -91,14 +96,16 @@ func TestPolicy_ObjectModel_UnknownKeyRejected(t *testing.T) {
 	}
 }
 
-// TestPolicy_Blueprints 锁定 [blueprints] 段的三点漂移:
-//  1. policy.toml 的 4 个键值 ↔ Default().Blueprints 完全一致(读仓库真实
-//     shared/policy.toml,经 ResolvePath 开发态回溯,与 TestPolicy_ObjectModel
-//     同款写法);
-//  2. Default().Blueprints.PostCheckCommands 的每条命令都命中 shellpolicy 的
-//     post_check 白名单(三点中的第三点:shellpolicy.DefaultPostCheckAllowCommands());
-//  3. 失败注入 canary:临时改 Default 返回值,测试必须能抓住漂移(证明测试
-//     本身不是"永远绿"的摆设)。
+// TestPolicy_Blueprints pins the three-point drift of the [blueprints] section:
+//  1. policy.toml's 4 key values ↔ Default().Blueprints agree completely
+//     (reading the repo's real shared/policy.toml via ResolvePath's
+//     development-time backtrack, the same style as TestPolicy_ObjectModel);
+//  2. every command in Default().Blueprints.PostCheckCommands hits
+//     shellpolicy's post_check allowlist (the third point of the three:
+//     shellpolicy.DefaultPostCheckAllowCommands());
+//  3. a failure-injection canary: temporarily mutating Default's return value,
+//     the test must catch the drift (proving the test itself is not decorative
+//     "always green").
 func TestPolicy_Blueprints(t *testing.T) {
 	t.Run("policy.toml [blueprints] 与 Default() 零漂移", func(t *testing.T) {
 		t.Setenv(policy.EnvPolicyPath, "")
@@ -148,7 +155,8 @@ func TestPolicy_Blueprints(t *testing.T) {
 		orig.Blueprints.PostCheckCommands = append([]string(nil), orig.Blueprints.PostCheckCommands...)
 		orig.Blueprints.PostCheckCommands = append(orig.Blueprints.PostCheckCommands, "evil")
 
-		// 注入的 evil 不在 shellpolicy 默认 post_check 白名单 → 第二点必须失败。
+		// The injected evil is not in shellpolicy's default post_check
+		// allowlist → the second point must fail.
 		allow := shellpolicy.DefaultPostCheckAllowCommands()
 		injected := false
 		for _, cmd := range orig.Blueprints.PostCheckCommands {
@@ -161,8 +169,9 @@ func TestPolicy_Blueprints(t *testing.T) {
 			t.Fatal("canary 注入失败:evil 竟然在白名单里,测试前提不成立")
 		}
 
-		// 反证:把 policy.toml 的 post_check_commands 改成带 evil 的形态,
-		// 用与第一点相同的比对逻辑应能抓住漂移(模拟漂移测试的真实失败)。
+		// Counter-proof: with post_check_commands shaped to include evil, the
+		// same comparison logic as point one must catch the drift (simulating a
+		// real drift-test failure).
 		t.Setenv(policy.EnvPolicyPath, "")
 		st, err := os.Stat(policy.ProductionPath)
 		if err == nil && !st.IsDir() {
@@ -176,16 +185,18 @@ func TestPolicy_Blueprints(t *testing.T) {
 		if err != nil {
 			t.Fatalf("镜像 policy.toml 未通过自身校验: %v", err)
 		}
-		// 直接比对"被注入的 Default"与真实策略,预期不一致(证明比对逻辑
-		// 能抓住漂移;真实 policy.toml 不含 evil,因此这里必然触发 fail)。
+		// Compare the "injected Default" directly with the real policy, expecting
+		// a mismatch (proving the comparison catches drift; the real policy.toml
+		// does not contain evil, so this necessarily fails).
 		if slices.Equal(real.Blueprints.PostCheckCommands, orig.Blueprints.PostCheckCommands) {
 			t.Error("canary 失败:注入 evil 后仍与真实策略相等,漂移比对抓不住变化")
 		}
 	})
 }
 
-// TestPolicy_Blueprints_RejectsEmpty 锁定 fail-closed:空 post_check_commands
-// 列表视为损坏策略,Load 必须点名 blueprints.post_check_commands 拒绝。
+// TestPolicy_Blueprints_RejectsEmpty pins fail-closed: an empty
+// post_check_commands list counts as a damaged policy, and Load must reject it
+// naming blueprints.post_check_commands.
 func TestPolicy_Blueprints_RejectsEmpty(t *testing.T) {
 	_, err := policy.Load(testdataPath(t, "blueprints_empty.toml"))
 	if err == nil {

@@ -1,14 +1,21 @@
 package audit
 
-// verifychain.go —— 跨"活跃文件 + 归档段 + 已清理前缀账本"的整链校验。
+// verifychain.go — whole-chain verification across "active file + archive
+// segments + pruned-prefix ledger".
 //
-// 归档段自描述(每段首条 prev_hash = 上段尾 entry_hash),故保留中的段按内容链
-// 天然可 replay。保留期删除的最老前缀,其链骨写进 <archive>/pruned.jsonl;
-// VerifyChain 先用账本把 verifier 的 prev / lastNonTxHash / inTx / seen 播种到
-// "第一个保留段的期望起点",再 replay 保留段与活跃文件。
+// Archive segments are self-describing (each segment's first prev_hash equals
+// the previous segment's last entry_hash), so retained segments replay naturally
+// along the content chain. The oldest prefix deleted by the retention policy
+// has its chain bones written to <archive>/pruned.jsonl; VerifyChain first seeds
+// the verifier's prev / lastNonTxHash / inTx / seen from the ledger up to the
+// "expected starting point of the first retained segment", then replays the
+// retained segments and the active file.
 //
-// 威胁边界:保留窗口外的段被合法删除后,其哈希只能取自账本,不可再算——
-// 能检测窗口内任意段的删改重排;检测不了窗口外前缀删除(保留策略的固有代价)。
+// Threat boundary: once a segment outside the retention window is legitimately
+// deleted, its hashes can only come from the ledger and can no longer be
+// recomputed — deletions, edits or reordering inside the window are detected,
+// deletion of the out-of-window prefix is not (the inherent cost of the
+// retention policy).
 
 import (
 	"bufio"
@@ -20,7 +27,7 @@ import (
 	"path/filepath"
 )
 
-// PrunedSegment 是被清理掉的一个归档段的链骨。
+// PrunedSegment holds the chain bones of one pruned archive segment.
 type PrunedSegment struct {
 	File          string `json:"file"`
 	FirstPrevHash string `json:"first_prev_hash"`
@@ -29,23 +36,25 @@ type PrunedSegment struct {
 	Entries       int    `json:"entries"`
 }
 
-// InheritedTx 是"在被删前缀里出现、且在第一个保留段里也出现"的事务,
-// 记录其在前缀内的最后一条 in-tx entry_hash,供 verifier 播种 inTx/seen。
+// InheritedTx is a transaction that appears both in the pruned prefix and in
+// the first retained segment; it records that transaction's last in-tx
+// entry_hash inside the prefix, so the verifier can seed inTx/seen.
 type InheritedTx struct {
 	ID   string `json:"id"`
 	Hash string `json:"hash"`
 }
 
-// PruneRecord 是 pruned.jsonl 的一行(一次保留清理操作)。
+// PruneRecord is one line of pruned.jsonl (one retention prune operation).
 type PruneRecord struct {
 	Pruned        []PrunedSegment `json:"pruned"`
-	AnchorPrev    string          `json:"anchor_prev_hash"` // = 被删前缀末段 last_entry_hash = 第一个保留段首条期望 prev
-	LastNonTxHash string          `json:"last_non_tx_hash"` // = 被删前缀末段的 last_non_tx_hash
+	AnchorPrev    string          `json:"anchor_prev_hash"` // = last_entry_hash of the pruned prefix's last segment = expected prev of the first retained segment's first record
+	LastNonTxHash string          `json:"last_non_tx_hash"` // = last_non_tx_hash of the pruned prefix's last segment
 	InheritedTx   []InheritedTx   `json:"inherited_tx"`
 	At            string          `json:"at"`
 }
 
-// readPruneLedger 读 <dir>/pruned.jsonl(不存在 → nil, nil)。坏行 → 报错(证据层不宽容)。
+// readPruneLedger reads <dir>/pruned.jsonl (missing → nil, nil). A bad line →
+// error (the evidence layer tolerates nothing).
 func readPruneLedger(dir string) ([]PruneRecord, error) {
 	path := filepath.Join(dir, "pruned.jsonl")
 	f, err := os.Open(path)
@@ -76,8 +85,10 @@ func readPruneLedger(dir string) ([]PruneRecord, error) {
 	return out, nil
 }
 
-// seedFromPrune 用一条 prune 记录把 v 的状态推进到"第一个保留段的期望起点"。
-// 校验账本内部自洽:首段 first_prev == v.prev(承接上一轮),段间首尾相接。
+// seedFromPrune advances v's state with one prune record up to "the expected
+// starting point of the first retained segment".
+// It checks the ledger's internal consistency: the first segment's first_prev ==
+// v.prev (continuing the previous round), and segments link head to tail.
 func (v *verifier) seedFromPrune(rec PruneRecord) error {
 	if len(rec.Pruned) == 0 {
 		return errors.New("audit: prune 账本记录为空(无 pruned 段)")
@@ -104,8 +115,10 @@ func (v *verifier) seedFromPrune(rec PruneRecord) error {
 	return nil
 }
 
-// VerifyChain 校验"活跃文件 + archiveDir 下所有保留段 + prune 账本"的整链。
-// 无账本且无归档段 → 与 Verify(activePath) 等价(单文件、创世锚点)。
+// VerifyChain verifies the whole chain of "active file + all retained segments
+// under archiveDir + prune ledger".
+// No ledger and no archive segments → equivalent to Verify(activePath)
+// (single file, genesis anchor).
 func VerifyChain(activePath, archiveDir string) (int, error) {
 	if archiveDir == "" {
 		archiveDir = filepath.Join(filepath.Dir(activePath), "archive")
@@ -142,7 +155,8 @@ func VerifyChain(activePath, archiveDir string) (int, error) {
 	f, err := os.Open(activePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			// 活跃文件可缺失(刚轮转、尚无新写);已 replay 的保留段即全部证据。
+			// The active file may be missing (just rotated, nothing written
+			// yet); the retained segments already replayed are all the evidence.
 			return v.count, nil
 		}
 		return v.count, fmt.Errorf("audit: 打开日志失败: %w", err)
@@ -154,11 +168,11 @@ func VerifyChain(activePath, archiveDir string) (int, error) {
 	return v.count, nil
 }
 
-// 保证 io 被使用(openSegment 返回 io.ReadCloser)。
+// Guarantees that io is used (openSegment returns an io.ReadCloser).
 var _ io.Reader = (*os.File)(nil)
 
-// encodePruneRecord 把一条记录序列化为单行 JSON(末尾加 \n),供保留清理或
-// 测试写 pruned.jsonl 用。
+// encodePruneRecord serializes one record as a single JSON line (with a
+// trailing \n), for retention pruning or tests writing pruned.jsonl.
 func encodePruneRecord(rec PruneRecord) ([]byte, error) {
 	b, err := json.Marshal(rec)
 	if err != nil {

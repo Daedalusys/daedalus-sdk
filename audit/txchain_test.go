@@ -1,14 +1,22 @@
 package audit
 
-// txchain_test.go —— 双链校验:
-//   - 干净 5 事务 × 2-3 步 begin/apply/rollback + 交错非 tx(propose/status/host/shell)日志 → Verify 全过;
-//   - 篡改类 (a) tx_id 文本 / (b) in-tx args: 裸改(不重链) → 全局链以"哈希不符"捕获; 自洽重链后
-//     (全局链完整、旧单链遍历全绿) → 具名 tx 链断裂捕获 —— 双链各自独立咬合;
-//   - 篡改类 (c) tx_begin 创世 tx_prev_hash 改写为他条有效哈希(自洽重链) → 具名 tx 链;
-//   - 承重证明: 相邻两事务步记录 tx_prev_hash 互换 + 全局重链 → singleChainOld(升级前算法)
-//     整文件通过, 双链 Verify 必报具名 tx 断裂(证明新断言承重、非同义反复);
-//   - 金样非 tx 逐字节语义不变由既有 TestVerify_GoldenFile 守护, 此处不重复;
-//   - CLI 端到端夹具导出见 TestAudit_Verify_TxChain_CLI(go run ./cmd/daedalus-audit verify 断言退出码)。
+// txchain_test.go — dual-chain verification:
+//   - a clean log of 5 transactions × 2-3 steps of begin/apply/rollback
+//     interleaved with non-tx (propose/status/host/shell) records → Verify
+//     passes;
+//   - tamper class (a) tx_id text / (b) in-tx args: a bare edit (no relinking) →
+//     the global chain catches it as a hash mismatch; after a self-consistent
+//     relink (global chain complete, old single-chain walk all green) → the
+//     named tx chain break is caught — the two chains bite independently;
+//   - tamper class (c) tx_begin genesis tx_prev_hash rewritten to another valid
+//     hash (self-consistent relink) → named tx chain;
+//   - load-bearing proof: swap the tx_prev_hash of two adjacent tx step records
+//     + relink globally → singleChainOld (the pre-upgrade algorithm) passes the
+//     whole file, while dual-chain Verify must report a named tx break (proving
+//     the new assertion is load-bearing, not a tautology);
+//   - the golden non-tx byte-level semantics are guarded by the existing
+//     TestVerify_GoldenFile and not repeated here;
+//   - CLI end-to-end fixture export: see TestAudit_Verify_TxChain_CLI.
 
 import (
 	"fmt"
@@ -18,7 +26,8 @@ import (
 	"testing"
 )
 
-// 事务 ID 常量(十六进制形态, 与 tx-id 形状一致; D/E 仅夹具使用故内联)。
+// Transaction ID constants (hex form matching the tx-id shape; D/E are
+// fixture-only, so they stay inline).
 const (
 	txA        = "aaaa1111bbbb2222"
 	txB        = "bbbb2222cccc3333"
@@ -26,16 +35,18 @@ const (
 	txTampered = "ffff9999eeee8888"
 )
 
-// txChainFix 按盖章规则构建夹具的镜像追踪器:
-// begin 创世 = 最近非 tx 条目 entry_hash(初始创世 64 零), 步记录 tx_prev = 同事务上一条 entry_hash。
-// Verify 读侧必须与此写侧算法互为逆运算 → 干净日志恒过。
+// txChainFix is the fixture's mirror tracker following the seeding rule:
+// begin genesis = the latest non-tx entry's entry_hash (initial genesis = 64
+// zeros), and a step record's tx_prev = the previous entry_hash of the same
+// tx. Verify's read side must be the inverse of this write-side algorithm → a
+// clean log always passes.
 type txChainFix struct {
 	t       *testing.T
 	path    string
-	lastNon string            // 写侧镜像的 lastNonTxHash
-	inTx    map[string]string // txID -> 该事务最近一条 entry_hash
-	next    map[string]int    // txID -> 下一条记录的 tx_step
-	recs    []*Record         // 按落盘行序记录(下标 = 行号-1)
+	lastNon string            // write-side mirror of lastNonTxHash
+	inTx    map[string]string // txID -> latest entry_hash of that tx
+	next    map[string]int    // txID -> tx_step of the next record
+	recs    []*Record         // records in on-disk line order (index = line number - 1)
 }
 
 func newChainFix(t *testing.T, path string) *txChainFix {
@@ -59,29 +70,32 @@ func (c *txChainFix) log(e Entry) *Record {
 	return rec
 }
 
-// nonTx 追加一条非 tx 条目(propose/status/host/shell 类, TxID 恒空)。
+// nonTx appends one non-tx entry (propose/status/host/shell class, TxID always
+// empty).
 func (c *txChainFix) nonTx(identity, tool, args string) {
 	c.log(Entry{Identity: identity, Tool: tool, Args: mustParse(c.t, args)})
 }
 
-// begin 追加 tx_begin(step 0, 创世 = 当前 lastNonTxHash), 返回落盘记录。
+// begin appends a tx_begin (step 0, genesis = current lastNonTxHash) and
+// returns the persisted record.
 func (c *txChainFix) begin(txID, args string) *Record {
 	return c.log(Entry{Identity: "daedalus-tx", Tool: "tx_begin", Args: mustParse(c.t, args),
 		TxID: txID, TxStep: 0, TxPrevHash: c.lastNon})
 }
 
-// step 追加事务内后续步(apply/rollback, TxStep 逐事务递增)。
+// step appends a later in-tx step (apply/rollback, TxStep increments per tx).
 func (c *txChainFix) step(txID, tool, args string) *Record {
 	return c.log(Entry{Identity: "daedalus-tx", Tool: tool, Args: mustParse(c.t, args),
 		TxID: txID, TxStep: c.next[txID], TxPrevHash: c.inTx[txID]})
 }
 
-// buildMainFixture 主夹具布局(1 基行号固定, 篡改测试按行号定位):
+// buildMainFixture is the main fixture layout (1-based line numbers are fixed;
+// tamper tests locate lines by number):
 //
-//	 1 propose(非tx)  2 A.begin  3 A.apply  4 A.rollback  5 status(非tx)
-//	 6 B.begin  7 C.begin(与 B 共享同一创世 h5, 钉"两 begin 可共一创世")
-//	 8 B.apply  9 C.apply 10 C.rollback 11 host_list(非tx)
-//	12 D.begin 13 D.apply 14 shell_exec(非tx) 15 E.begin 16 E.apply 17 E.rollback
+//	 1 propose(non-tx)  2 A.begin  3 A.apply  4 A.rollback  5 status(non-tx)
+//	 6 B.begin  7 C.begin(shares genesis h5 with B, pinning "two begins can share one genesis")
+//	 8 B.apply  9 C.apply 10 C.rollback 11 host_list(non-tx)
+//	12 D.begin 13 D.apply 14 shell_exec(non-tx) 15 E.begin 16 E.apply 17 E.rollback
 func buildMainFixture(t *testing.T, path string) *txChainFix {
 	t.Helper()
 	c := newChainFix(t, path)
@@ -105,9 +119,10 @@ func buildMainFixture(t *testing.T, path string) *txChainFix {
 	return c
 }
 
-// buildSwapFixture 互换承重证明专用小夹具(共 5 行):
-// 1 propose(非tx) / 2 A.begin / 3 B.begin / 4 A.apply / 5 B.apply。
-// A/B 两个 begin 共享创世 h1(合法), 4/5 的 tx_prev 分别指向 h2/h3 → 可互换。
+// buildSwapFixture is the small fixture for the swap load-bearing proof (5
+// lines): 1 propose(non-tx) / 2 A.begin / 3 B.begin / 4 A.apply / 5 B.apply.
+// The two begins A/B share genesis h1 (valid), and 4/5's tx_prev point to h2/h3
+// respectively → they can be swapped.
 func buildSwapFixture(t *testing.T, path string) *txChainFix {
 	t.Helper()
 	c := newChainFix(t, path)
@@ -119,11 +134,13 @@ func buildSwapFixture(t *testing.T, path string) *txChainFix {
 	return c
 }
 
-// swapTamper 对 buildSwapFixture 产物执行"互换两事务步的 tx_prev_hash + 自洽重链":
-// 行 4 指向 B 的 begin 哈希、行 5 指向 A 的, 载荷/entry_hash/全局 prev 全部重算自洽。
-// 夹具 args 不同 → 两 begin 哈希必然不同 → 互换有区分度(断言兜底)。
+// swapTamper applies "swap the two tx steps' tx_prev_hash + self-consistent
+// relink" to buildSwapFixture's output: line 4 points at B's begin hash and
+// line 5 at A's, with payload/entry_hash/global prev all recomputed
+// self-consistently. The fixture args differ → the two begin hashes must
+// differ → the swap is distinguishable (asserted as a backstop).
 func swapTamper(t *testing.T, c *txChainFix) {
-	hA, hB := c.recs[1].EntryHash, c.recs[2].EntryHash // 第 2/3 行两个 begin 的哈希
+	hA, hB := c.recs[1].EntryHash, c.recs[2].EntryHash // the two begins on lines 2 and 3
 	if hA == hB {
 		t.Fatal("夹具失效: 两 begin 哈希相同, 互换无区分度")
 	}
@@ -137,7 +154,8 @@ func swapTamper(t *testing.T, c *txChainFix) {
 	})
 }
 
-// logLines 返回去空行后的日志行(本文件夹具均无空行, 下标+1 即落盘行号)。
+// logLines returns the log lines with blank lines removed (fixtures in this
+// file have no blank lines, so index+1 is the on-disk line number).
 func logLines(data []byte) []string {
 	var lines []string
 	for _, l := range strings.Split(string(data), "\n") {
@@ -148,10 +166,13 @@ func logLines(data []byte) []string {
 	return lines
 }
 
-// rewrite 自 from 行起做"自洽篡改 + 全局重链": mk 改写目标行载荷, 其后每一行的
-// prev_hash 挂到上一行新 entry_hash、entry_hash 按载荷重算(tx 字段原样保留 →
-// 同事务交叉引用被篡改点甩脱)。产出的日志对**旧单链**完全合法(哈希自洽 +
-// 全局 prev_hash 递推成立), 只有双链的 tx_prev 断言能识破。
+// rewrite applies "self-consistent tamper + global relink" from line `from`
+// on: mk rewrites the target line's payload, and every later line's prev_hash
+// hangs off the previous line's new entry_hash while its entry_hash is
+// recomputed from the payload (tx fields kept verbatim → in-tx cross references
+// are freed from the tampered point). The resulting log is fully valid for the
+// **old single chain** (hashes self-consistent + global prev_hash progression
+// holds); only the dual chain's tx_prev assertion can see through it.
 func rewrite(t *testing.T, path string, from int, mk func(lineNo int, r Record) Record) {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -180,10 +201,13 @@ func rewrite(t *testing.T, path string, from int, mk func(lineNo int, r Record) 
 	}
 }
 
-// singleChainOld 复刻双链之前的旧单链遍历: 全局 prev_hash 递推 + entry_hash
-// 重算(tx 载荷派发保留), 但**绝不**断言 tx_prev_hash。用于承重证明:
-// 自洽篡改日志旧链全绿、新双链必须报具名 tx 断裂 —— 断言在 Verify 之前先行执行,
-// 若旧链都过不了则"漏网"前提不成立, 测试当场红。
+// singleChainOld replicates the old single-chain walk from before the dual
+// chain: global prev_hash progression + entry_hash recomputation (keeping the tx
+// payload dispatch), but **never** asserting tx_prev_hash. Used for the
+// load-bearing proof: on a self-consistently tampered log the old chain is all
+// green while the new dual chain must report a named tx break — this assertion
+// runs before Verify, so if the old chain already fails, the "slipped through"
+// premise does not hold and the test turns red on the spot.
 func singleChainOld(t *testing.T, path string) {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -200,12 +224,13 @@ func singleChainOld(t *testing.T, path string) {
 	}
 }
 
-// namedBreakMsg 具名诊断钉桩: "第 N 行 tx <id> step <n> 链断裂"。
+// namedBreakMsg pins the named diagnostic format (line number, tx id, step).
 func namedBreakMsg(lineNo int, txID string, step int) string {
 	return fmt.Sprintf("第 %d 行 tx %s step %d 链断裂", lineNo, txID, step)
 }
 
-// evilArgsRewrite 改写主夹具第 3 行(A.apply)的 args —— args 篡改类共用。
+// evilArgsRewrite rewrites line 3 (A.apply) of the main fixture's args —
+// shared by the args tamper class.
 func evilArgsRewrite(t *testing.T) func(no int, r Record, c *txChainFix) Record {
 	return func(no int, r Record, _ *txChainFix) Record {
 		if no == 3 {
@@ -215,10 +240,12 @@ func evilArgsRewrite(t *testing.T) func(no int, r Record, c *txChainFix) Record 
 	}
 }
 
-// relinkFn 篡改改写器: 按行号改写记录(未命中的行原样返回)。
+// relinkFn is the tamper rewriter: rewrites a record by line number (lines it
+// does not target are returned unchanged).
 type relinkFn = func(no int, r Record, c *txChainFix) Record
 
-// relinkCase 自洽重链篡改类: 从 from 行起重链, mk 改写目标行, want 为具名诊断。
+// relinkCase is one self-consistent-relink tamper class: relink from line
+// `from`, mk rewrites the target line, want is the named diagnostic.
 type relinkCase struct {
 	name string
 	from int
@@ -226,7 +253,9 @@ type relinkCase struct {
 	want string
 }
 
-// expectTxBreak 旧链必须先整绿(承重前提, 防同义反复)→ 双链 Verify 报具名 tx 断裂。
+// expectTxBreak requires the old chain to be all green first (the load-bearing
+// premise, preventing a tautology) → dual-chain Verify must report the named tx
+// break.
 func expectTxBreak(t *testing.T, p, want string) {
 	singleChainOld(t, p)
 	if _, err := Verify(p); err == nil || !strings.Contains(err.Error(), want) {
@@ -234,13 +263,15 @@ func expectTxBreak(t *testing.T, p, want string) {
 	}
 }
 
-// relinkAndExpectTxBreak 自洽重链后断言具名 tx 断裂。日志留在 c.path, 供 CLI 端到端复用。
+// relinkAndExpectTxBreak asserts the named tx break after a self-consistent
+// relink. The log stays at c.path for reuse by the CLI end-to-end test.
 func relinkAndExpectTxBreak(t *testing.T, c *txChainFix, tc relinkCase) {
 	rewrite(t, c.path, tc.from, func(no int, r Record) Record { return tc.mk(no, r, c) })
 	expectTxBreak(t, c.path, tc.want)
 }
 
-// replaceInLine 对文件第 lineNo 行做字符串替换(裸篡改, 不重链 → 哈希必失配)。
+// replaceInLine does a string replacement on line lineNo of the file (a bare
+// tamper without relinking → the hash must mismatch).
 func replaceInLine(t *testing.T, path string, lineNo int, old, new string) {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -266,7 +297,8 @@ func TestAudit_Verify_TxChain(t *testing.T) {
 		}
 	})
 
-	// 裸篡改(不改 entry_hash): tx_id 与 args 都参与哈希载荷 → 全局链以"哈希不符"捕获。
+	// Bare tamper (entry_hash untouched): both tx_id and args join the hash
+	// payload → the global chain catches it as a hash mismatch.
 	for _, tc := range []struct{ name, old, nw string }{
 		{"tx_id", fmt.Sprintf(`"tx_id": %q`, txA), fmt.Sprintf(`"tx_id": %q`, txTampered)},
 		{"in-tx_args", `"op": "apply"`, `"op": "evi!"`},
@@ -281,10 +313,14 @@ func TestAudit_Verify_TxChain(t *testing.T) {
 		})
 	}
 
-	// 自洽重链(全局链完整, 旧链全绿)后, 双链必须各自报具名 tx 链断裂:
-	//  tx_id 改写 → 新 id 首见, 创世断言比对 lastNonTxHash(h1), 记录值 h2 失配;
-	//  args 改写 → 同事务下一步(第 4 行 rollback)仍引用被篡改前的 A.apply 哈希;
-	//  begin 创世改写为第 2 行(A.begin)有效哈希 → C.begin 首见创世断言失配(期望 h5)。
+	// After a self-consistent relink (global chain complete, old chain all
+	// green), the dual chain must report a named tx chain break for each:
+	//  tx_id rewritten → new id seen for the first time, the genesis assertion
+	//    compares against lastNonTxHash (h1) and the recorded h2 mismatches;
+	//  args rewritten → the next step of the same tx (line 4, rollback) still
+	//    references the pre-tamper A.apply hash;
+	//  begin genesis rewritten to line 2's (A.begin) valid hash → C.begin's
+	//    first-sighting genesis assertion mismatches (expects h5).
 	for _, tc := range []relinkCase{
 		{"tx_id", 3, func(no int, r Record, _ *txChainFix) Record {
 			if no == 3 {
@@ -308,14 +344,16 @@ func TestAudit_Verify_TxChain(t *testing.T) {
 
 	t.Run("互换tx_prev_hash_旧链漏网新链必获", func(t *testing.T) {
 		c := buildSwapFixture(t, filepath.Join(t.TempDir(), "swap.jsonl"))
-		swapTamper(t, c) // 旧单链整文件通过 —— 唯有双链 tx 断言能识破(新断言承重)
+		swapTamper(t, c) // the whole file passes the old single chain — only the dual chain's tx assertion sees through it (the new assertion is load-bearing)
 		expectTxBreak(t, c.path, namedBreakMsg(4, txA, 1))
 	})
 }
 
-// TestAudit_Verify_TxChain_CLI 仅在 DAEDALUS_TX_FIXTURE=<目录> 时导出三夹具
-// (干净 17 行主日志 / 互换篡改 / 自洽重链 args 篡改), 由 bash 以真实 CLI 断言
-// 退出码 0/1 与具名诊断; 常规 go test 下跳过, 不进 CI 关键路径。
+// TestAudit_Verify_TxChain_CLI exports three fixtures only when
+// DAEDALUS_TX_FIXTURE=<dir> is set (a clean 17-line main log / swap-tampered /
+// self-consistently relinked args-tampered), for bash to assert the real CLI's
+// exit codes 0/1 and the named diagnostics; under normal go test it is skipped
+// and stays off the CI critical path.
 func TestAudit_Verify_TxChain_CLI(t *testing.T) {
 	dir := os.Getenv("DAEDALUS_TX_FIXTURE")
 	if dir == "" {

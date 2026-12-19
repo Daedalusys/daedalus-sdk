@@ -1,13 +1,17 @@
 package audit
 
-// genesis_seed_test.go —— LogAudit 事务创世播种:
-// 在持有同一把 flock 时, 对 "TxID 非空且 TxPrevHash 为空" 的事务创世条目
-// (tx_begin)自动播种 tx_prev_hash = 回溯到的最近一条**非 tx**记录 entry_hash
-// (无则 64 零创世)。播种发生在哈希计算之前 → tx 载荷扩展与落盘键都吃到播种值。
-// 显式传入 TxPrevHash 的一律原样尊重(apply/rollback 步链由 CLI 自己串)。
+// genesis_seed_test.go — LogAudit tx genesis seeding:
+// while holding the same flock, a tx genesis entry (tx_begin) with "non-empty
+// TxID and empty TxPrevHash" automatically seeds tx_prev_hash = the entry_hash
+// of the nearest **non-tx** record found walking back (or the 64-zero genesis
+// if none). Seeding happens before hash computation → both the tx payload
+// extension and the persisted key see the seeded value.
+// An explicitly passed TxPrevHash is always honored verbatim (the CLI chains
+// apply/rollback steps itself).
 //
-// 反造假纪律: 本测试同时钉 "无界回溯"(5 条 in-tx 尾段之后仍有 begin, 播种值
-// 必须越过它们命中更早的非 tx 原始记录)与 "verify 整链接受"。
+// Anti-faking discipline: this test pins both "unbounded backtracking" (a begin
+// after a 5-record in-tx tail must walk past them and hit the earlier original
+// non-tx record) and "verify accepts the whole chain".
 
 import (
 	"path/filepath"
@@ -15,26 +19,25 @@ import (
 	"testing"
 )
 
-// sha256Hex 独立参考实现专用(与 tx_test.go 共享的 helper 若已存在则复用)。
-// 这里不重复定义 —— sha256Hex 已在 tx_test.go 声明, 本文件直接用。
-
-// TestAudit_TxGenesisSeedInLogAudit 锁定 LogAudit 播种:
-//   - 非 tx 原始记录 → 5 条连续 in-tx(tx-A)→ 另起一个 begin(tx-B):
-//     tx-A 的 begin(step0, 空 prev)播种 = 原始非 tx 记录哈希;
-//     tx-B 的 begin(step0, 空 prev)播种 = **同一条原始非 tx 记录哈希**
-//     (越过 tx-A 的 5 条 in-tx 尾段 —— 无界回溯证明, 且两 begin 可共享同一创世);
-//   - verify() 接受整条混合日志。
+// TestAudit_TxGenesisSeedInLogAudit pins LogAudit seeding:
+//   - original non-tx record → 5 consecutive in-tx records (tx-A) → another
+//     begin (tx-B): tx-A's begin (step0, empty prev) seeds with the original
+//     non-tx record's hash; tx-B's begin (step0, empty prev) seeds with **the
+//     same original non-tx record's hash** (walking past tx-A's 5 in-tx tail
+//     records — proof of unbounded backtracking, and both begins can share one
+//     genesis);
+//   - verify() accepts the whole mixed log.
 func TestAudit_TxGenesisSeedInLogAudit(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "seed.jsonl")
 
-	// 1) 原始非 tx 记录: 后续所有 begin 的创世都应指向它。
+	// 1) Original non-tx record: every later begin's genesis should point to it.
 	orig, err := LogAudit(Entry{Identity: "cli", Tool: "shell_exec",
 		Args: mustParse(t, `{"cmd": "df -h"}`), LogPath: p})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// 2) tx-A begin(step 0, 空 TxPrevHash)→ 播种应 = orig.EntryHash。
+	// 2) tx-A begin (step 0, empty TxPrevHash) → seeding should = orig.EntryHash.
 	aBegin, err := LogAudit(Entry{Identity: "daedalus-tx", Tool: "daedalus_tx_begin",
 		Args: mustParse(t, `{"adapter": "noop"}`), TxID: "a1b2c3d4e5f60718",
 		TxStep: 0, LogPath: p})
@@ -45,7 +48,8 @@ func TestAudit_TxGenesisSeedInLogAudit(t *testing.T) {
 		t.Fatalf("tx-A begin 播种 = %s, 期望原始非 tx 哈希 %s", aBegin.TxPrevHash, orig.EntryHash)
 	}
 
-	// 3) tx-A 四条 in-tx 步(step 1..4, 显式串链)—— 尾挂 in-tx 段, 供下一 begin 越过。
+	// 3) Four in-tx steps of tx-A (step 1..4, explicitly chained) — an in-tx
+	// tail for the next begin to walk past.
 	prev := aBegin.EntryHash
 	for step := 1; step <= 4; step++ {
 		rec, err := LogAudit(Entry{Identity: "daedalus-tx", Tool: "daedalus_tx_apply",
@@ -57,8 +61,9 @@ func TestAudit_TxGenesisSeedInLogAudit(t *testing.T) {
 		prev = rec.EntryHash
 	}
 
-	// 4) 另起 tx-B begin(step 0, 空 TxPrevHash): 播种必须越过 tx-A 的 5 条 in-tx
-	//    记录, 命中更早的那条原始非 tx 记录 —— 证明无界回扫(旧 2 行窗口在此必失败)。
+	// 4) Another tx-B begin (step 0, empty TxPrevHash): seeding must walk past
+	//    tx-A's 5 in-tx records and hit the earlier original non-tx record —
+	//    proof of unbounded backtracking (the old 2-line window would fail here).
 	bBegin, err := LogAudit(Entry{Identity: "daedalus-tx", Tool: "daedalus_tx_begin",
 		Args: mustParse(t, `{"adapter": "noop"}`), TxID: "beefcafe00112233",
 		TxStep: 0, LogPath: p})
@@ -70,11 +75,13 @@ func TestAudit_TxGenesisSeedInLogAudit(t *testing.T) {
 			bBegin.TxPrevHash, orig.EntryHash)
 	}
 
-	// 5) 整条日志(1 非 tx + 5 in-tx-A + 1 in-tx-B = 7 条)双链校验必须通过。
+	// 5) The whole log (1 non-tx + 5 in-tx-A + 1 in-tx-B = 7 records) must pass
+	// dual-chain verification.
 	if n, err := Verify(p); err != nil || n != 7 {
 		t.Fatalf("Verify = (n=%d, err=%v), 期望 7 条全过", n, err)
 	}
-	// 播种键确实落盘(而非仅内存态): 最后一条 begin 行的 tx_prev_hash == 原始哈希。
+	// The seeded key really hits disk (not just memory): the last begin line's
+	// tx_prev_hash == the original hash.
 	v, err := ParseValue(bBegin.Line())
 	if err != nil {
 		t.Fatal(err)
@@ -84,8 +91,9 @@ func TestAudit_TxGenesisSeedInLogAudit(t *testing.T) {
 	}
 }
 
-// TestAudit_TxExplicitPrevHashHonored 锁定 "显式 prev 原样尊重": begin 若自带
-// 一个非空的(哪怕是他条有效哈希的)TxPrevHash, LogAudit 绝不覆盖它。
+// TestAudit_TxExplicitPrevHashHonored pins "explicit prev honored verbatim":
+// when a begin carries a non-empty TxPrevHash (even a hash from some other
+// valid entry), LogAudit never overwrites it.
 func TestAudit_TxExplicitPrevHashHonored(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "explicit.jsonl")
 	if _, err := LogAudit(Entry{Identity: "cli", Tool: "x", Args: mustParse(t, `{}`), LogPath: p}); err != nil {

@@ -1,6 +1,9 @@
-// policy 包注入缝测试:证明 shellpolicy.WithPolicy / pathguard.WithAllowedDirs
-// 真实改变校验器的生效策略(含深拷贝、nil 防御与测试后还原)。
-// 与 policy_test.go 同属外部测试包 policy_test,可无环导入被注入的两个包。
+// Injection-seam tests for the policy package: they prove
+// shellpolicy.WithPolicy / pathguard.WithAllowedDirs really change the
+// validators' effective policy (including deep copy, nil defense and restore
+// after the test).
+// This is the external test package policy_test, so it can import the two
+// injected packages without an import cycle.
 package policy_test
 
 import (
@@ -14,11 +17,12 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/shellpolicy"
 )
 
-// TestWithPolicy_InjectsAndRestores 证明注入缝真实生效:
-// shellpolicy 的解析函数在 WithPolicy 后跟随策略值;测试结束还原。
+// TestWithPolicy_InjectsAndRestores proves the injection seam really takes
+// effect: shellpolicy's resolution functions follow the policy values after
+// WithPolicy; the test restores them on exit.
 func TestWithPolicy_InjectsAndRestores(t *testing.T) {
 	t.Cleanup(func() {
-		shellpolicy.WithPolicy(policy.Default()) // 全量还原包级策略值。
+		shellpolicy.WithPolicy(policy.Default()) // restore every package-level policy value
 	})
 
 	p, err := policy.Load(testdataPath(t, "valid.toml"))
@@ -36,7 +40,7 @@ func TestWithPolicy_InjectsAndRestores(t *testing.T) {
 	if !slices.Equal(shellpolicy.BlockedPaths, []string{"/root"}) {
 		t.Errorf("blocked 未注入: %v", shellpolicy.BlockedPaths)
 	}
-	wantCleanEnv := []string{"LANG=C", "PATH=/usr/bin:/bin"} // 键升序确定性输出
+	wantCleanEnv := []string{"LANG=C", "PATH=/usr/bin:/bin"} // deterministic output with keys ascending
 	if !slices.Equal(shellpolicy.CleanEnv, wantCleanEnv) {
 		t.Errorf("clean_env 未注入: %v, want %v", shellpolicy.CleanEnv, wantCleanEnv)
 	}
@@ -51,8 +55,8 @@ func TestWithPolicy_InjectsAndRestores(t *testing.T) {
 	}
 }
 
-// TestWithPolicy_DeepCopiesAndNil 证明注入做深拷贝(外部改动不渗透)、
-// nil 策略为无害 no-op。
+// TestWithPolicy_DeepCopiesAndNil proves the injection deep-copies (external
+// mutations do not leak in) and that a nil policy is a harmless no-op.
 func TestWithPolicy_DeepCopiesAndNil(t *testing.T) {
 	origBlocked := slices.Clone(shellpolicy.BlockedPaths)
 	origPrefixes := slices.Clone(shellpolicy.AllowedPathPrefixes)
@@ -71,20 +75,21 @@ func TestWithPolicy_DeepCopiesAndNil(t *testing.T) {
 		t.Errorf("外部改动渗透了 AllowedPathPrefixes: %v", shellpolicy.AllowedPathPrefixes)
 	}
 
-	shellpolicy.WithPolicy(nil) // no-op,不改任何策略值
+	shellpolicy.WithPolicy(nil) // no-op, changes no policy value
 	if !slices.Equal(shellpolicy.BlockedPaths, origBlocked) {
 		t.Errorf("nil 策略改动了 BlockedPaths: %v", shellpolicy.BlockedPaths)
 	}
 }
 
-// TestWithAllowedDirs_InjectsAndDeepCopies 证明 pathguard 注入口生效。
+// TestWithAllowedDirs_InjectsAndDeepCopies proves the pathguard injection
+// point works.
 func TestWithAllowedDirs_InjectsAndDeepCopies(t *testing.T) {
 	orig := slices.Clone(pathguard.AllowedDirs)
 	t.Cleanup(func() { pathguard.WithAllowedDirs(orig) })
 
 	dirs := []string{"/tmp"}
 	pathguard.WithAllowedDirs(dirs)
-	dirs[0] = "/mutated" // 深拷贝后外部改动不得渗透
+	dirs[0] = "/mutated" // after the deep copy, external mutations must not leak in
 
 	if !slices.Equal(pathguard.AllowedDirs, []string{"/tmp"}) {
 		t.Fatalf("WithAllowedDirs 未生效或被渗透: %v", pathguard.AllowedDirs)

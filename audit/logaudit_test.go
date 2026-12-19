@@ -1,7 +1,8 @@
 package audit
 
-// logaudit_test.go —— 写入侧: Go LogAudit 产出经真实 Python 重放的反向验证、
-// flock 并发链完整性、get_last_entry_hash 尾行回溯边界。
+// logaudit_test.go — write side: reverse verification of Go's LogAudit output
+// replayed by real Python, chain integrity under concurrent flock, and the
+// tail-line backtracking boundaries of get_last_entry_hash.
 
 import (
 	"fmt"
@@ -13,9 +14,10 @@ import (
 	"testing"
 )
 
-// TestLogAudit_PythonReplayReverseVerification 反向验证(核心门禁):
-// 用 Go LogAudit 写 3 条(含 CJK、嵌套、原始字符串 args), 再由**真实 Python**
-// 内联重算哈希 + 校验链 + 校验行格式, 全部断言一致。
+// TestLogAudit_PythonReplayReverseVerification is the reverse verification (the
+// core gate): Go's LogAudit writes 3 records (CJK, nested, raw-string args),
+// then **real Python** recomputes the hashes inline, checks the chain and the
+// line format; all assertions must agree.
 func TestLogAudit_PythonReplayReverseVerification(t *testing.T) {
 	py, err := exec.LookPath("python3")
 	if err != nil {
@@ -67,8 +69,10 @@ func mustParse(t *testing.T, s string) *Value {
 	return v
 }
 
-// TestLogAudit_ConcurrentFlockKeepsChainIntact flock 竞态: 20 路并发 LogAudit
-// 全部串行化(排他锁), 链必须完整(任一写入方中途持锁读尾行)。
+// TestLogAudit_ConcurrentFlockKeepsChainIntact covers the flock race: 20
+// concurrent LogAudit calls are all serialized by the exclusive lock, and the
+// chain must stay intact (every writer reads the tail line while holding the
+// lock).
 func TestLogAudit_ConcurrentFlockKeepsChainIntact(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "concurrent.jsonl")
 	const n = 20
@@ -104,7 +108,8 @@ func TestLogAudit_ConcurrentFlockKeepsChainIntact(t *testing.T) {
 	}
 }
 
-// TestLastEntryHash_EdgeCases 尾行回溯语义与 get_last_entry_hash 对齐。
+// TestLastEntryHash_EdgeCases aligns the tail-line backtracking semantics with
+// get_last_entry_hash.
 func TestLastEntryHash_EdgeCases(t *testing.T) {
 	t.Run("空文件创世", func(t *testing.T) {
 		p := filepath.Join(t.TempDir(), "empty.jsonl")
@@ -152,8 +157,9 @@ GARBAGE NOT JSON
 	})
 }
 
-// pythonReplayScript 与 Python 集成测试同源公式:
-// 对 Go 写出的每一行做哈希重算、链递推、行规范形与时间戳形制检查。
+// pythonReplayScript uses the same formula as the Python integration test: for
+// every line Go wrote it recomputes the hash, advances the chain, and checks the
+// canonical line form and the timestamp format.
 const pythonReplayScript = `
 import json, hashlib, re, sys
 
@@ -182,15 +188,15 @@ for i, raw in enumerate(raw_lines, 1):
 print("PYTHON REPLAY OK", len(raw_lines))
 `
 
-// === 轮转适配(2026-10-14 audit-state-rotation) ===
-
-// TestLogAudit_FirstAppendAfterRotationSeedsFromTail 验证:轮转后活跃文件为空时,
-// 首条 append 的 prev_hash 取 <logPath>.tail(上一段尾哈希),而非 GenesisHash,
-// 保证链跨段连续。
+// TestLogAudit_FirstAppendAfterRotationSeedsFromTail verifies that when the
+// active file is empty after rotation, the first append takes its prev_hash
+// from <logPath>.tail (the previous segment's tail hash) instead of
+// GenesisHash, keeping the chain continuous across segments.
 func TestLogAudit_FirstAppendAfterRotationSeedsFromTail(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "audit.jsonl")
-	// 模拟"轮转后":活跃文件存在但为空,旁有 .tail 写好上一段尾哈希。
+	// Simulate "after rotation": the active file exists but is empty, with a .tail
+	// beside it holding the previous segment's tail hash.
 	if f, err := os.Create(p); err != nil {
 		t.Fatal(err)
 	} else if err := f.Close(); err != nil {
@@ -212,8 +218,9 @@ func TestLogAudit_FirstAppendAfterRotationSeedsFromTail(t *testing.T) {
 	}
 }
 
-// TestLogAudit_CreatesFileMode0640 验证轮转窗口内新建的审计文件恒 0640,
-// 不因 O_CREATE 回落成 0644。
+// TestLogAudit_CreatesFileMode0640 verifies that an audit file created inside
+// the rotation window is always 0640 and never degrades to 0644 through
+// O_CREATE.
 func TestLogAudit_CreatesFileMode0640(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "audit.jsonl")
@@ -229,8 +236,9 @@ func TestLogAudit_CreatesFileMode0640(t *testing.T) {
 	}
 }
 
-// TestLogAudit_RejectsSymlink 验证 O_NOFOLLOW:活跃路径是符号链接时拒绝打开,
-// 防止"符号链接换址"把审计写到别处。
+// TestLogAudit_RejectsSymlink verifies O_NOFOLLOW: opening is refused when the
+// active path is a symlink, so a "symlink redirection" cannot divert the audit
+// elsewhere.
 func TestLogAudit_RejectsSymlink(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "real.jsonl")
@@ -246,25 +254,29 @@ func TestLogAudit_RejectsSymlink(t *testing.T) {
 	}
 }
 
-// TestLogAudit_TxBeginAfterRotation_SeedsFromArchiveLastNonTx:轮转后活跃为空时,
-// 新 tx begin 的 tx_prev_hash 应取归档最后一条非 tx 记录的哈希(而非 GenesisHash)。
+// TestLogAudit_TxBeginAfterRotation_SeedsFromArchiveLastNonTx: when the active
+// file is empty after rotation, a new tx begin must take its tx_prev_hash from
+// the last non-tx record in the archive (not GenesisHash).
 func TestLogAudit_TxBeginAfterRotation_SeedsFromArchiveLastNonTx(t *testing.T) {
-	// 本用例验的是链种子逻辑,不验真实 attrs;注入 noop 后轮转末尾不会给活跃文件
-	// 留下 FS_APPEND_FL —— 否则 root 下 t.TempDir 的清理会因 +a 不可 unlink 而失败。
-	// 真实 attrs 路径由 TestRotate_RealAppendOnlyInode 覆盖。
+	// This case exercises the chain seeding logic, not the real attrs; injecting
+	// noop keeps the rotation from leaving FS_APPEND_FL on the active file —
+	// otherwise cleanup of t.TempDir under root would fail because a +a file
+	// cannot be unlinked.
+	// The real attrs path is covered by TestRotate_RealAppendOnlyInode.
 	withFakeAttrs(t)
 	dir := t.TempDir()
 	p := filepath.Join(dir, "audit.jsonl")
 	ar := filepath.Join(dir, "archive")
-	// 写一条非 tx
+	// Write one non-tx record.
 	if _, err := LogAudit(Entry{Tool: "shell", LogPath: p}); err != nil {
 		t.Fatal(err)
 	}
-	// 强制轮转(用 Rotate 真实路径,产物 .tail 含段末信息)
+	// Force a rotation (through Rotate's real path; the produced .tail carries the
+	// segment tail info)
 	if _, err := Rotate(RotateOptions{LogPath: p, ArchiveDir: ar, Force: true}); err != nil {
 		t.Fatal(err)
 	}
-	// 新活跃为空;再写一条 tx begin
+	// The new active file is empty; write one more tx begin.
 	rec, err := LogAudit(Entry{
 		Tool: "daedalus_tx_begin", LogPath: p, TxID: "abcdef01", TxStep: 0,
 	})
@@ -274,11 +286,12 @@ func TestLogAudit_TxBeginAfterRotation_SeedsFromArchiveLastNonTx(t *testing.T) {
 	if rec.TxPrevHash == GenesisHash {
 		t.Fatalf("tx begin 在轮转后首条应从归档最后非 tx 种子,非 Genesis")
 	}
-	// 必须是归档最后一条记录的 entry_hash(=归档唯一的非 tx 记录)
+	// It must be the entry_hash of the archive's last record (the archive's only
+	// non-tx record)
 	if rec.TxPrevHash == "" {
 		t.Fatal("tx_prev_hash 不应为空")
 	}
-	// 整链应过
+	// The whole chain must pass.
 	if _, err := VerifyChain(p, ar); err != nil {
 		t.Fatalf("跨归档+tx begin 后整链应过, got %v", err)
 	}

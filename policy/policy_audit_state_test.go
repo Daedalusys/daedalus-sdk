@@ -14,8 +14,6 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/policy"
 )
 
-// === audit/state 轮转阈值(2026-10-14 audit-state-rotation) ===
-
 const thresholdBasePolicy = `[shell]
 allowed_commands = ["ls"]
 binary_dirs = ["/usr/bin"]
@@ -42,8 +40,9 @@ reload_services = ["nginx"]
 secret_sources = ["kwallet"]
 `
 
-// TestPolicy_Validate_RetainDaysBelow30FailsClosed 钉住验收硬底线:
-// retain_days < 30 一律 fail-closed 拒启(错误须点名 retain_days 与 >= 30)。
+// TestPolicy_Validate_RetainDaysBelow30FailsClosed pins the acceptance hard
+// floor: retain_days < 30 always fails closed and refuses to start (the error
+// must name retain_days and >= 30).
 func TestPolicy_Validate_RetainDaysBelow30FailsClosed(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "policy.toml")
@@ -60,7 +59,8 @@ func TestPolicy_Validate_RetainDaysBelow30FailsClosed(t *testing.T) {
 	}
 }
 
-// TestPolicy_Validate_StateMaxSizeMissingFailsClosed 钉住 [state] 段缺失 fail-closed。
+// TestPolicy_Validate_StateMaxSizeMissingFailsClosed pins that a missing
+// [state] section fails closed.
 func TestPolicy_Validate_StateMaxSizeMissingFailsClosed(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "policy.toml")

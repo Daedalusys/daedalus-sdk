@@ -1,10 +1,13 @@
 package audit
 
-// rotate.go —— audit.jsonl 轮转(§4.1):先落 .tail,再 rename,再压缩归档。
+// rotate.go — audit.jsonl rotation: write .tail first, then rename, then
+// compress the archive.
 //
-// 崩溃安全的关键次序:新段尾哈希必须先于"活跃文件变空"落盘,否则空文件首条
-// 会从陈旧来源播种、链即断。全部关键步骤在活跃文件的 flock(LOCK_EX)内完成;
-// gzip 与 reconcile 在锁外做。
+// The crash-safe ordering: the new segment's tail hash must reach disk before
+// the "active file becomes empty" step, otherwise the first entry of the empty
+// file would be seeded from a stale source and the chain would break. All
+// critical steps run inside the active file's flock(LOCK_EX); gzip and
+// reconcile happen outside the lock.
 
 import (
 	"fmt"
@@ -15,28 +18,28 @@ import (
 	"time"
 )
 
-// RotateOptions 是 Rotate 的输入。
+// RotateOptions is the input to Rotate.
 type RotateOptions struct {
 	LogPath    string
 	ArchiveDir string
 	MaxSizeMB  int64
 	Force      bool
 	Attrs      AppendOnlyOps // nil → CurrentAppendOnlyOps()
-	Now        time.Time     // 零值 → time.Now().UTC()
+	Now        time.Time     // zero value → time.Now().UTC()
 }
 
-// Rotate 走"size 达阈值 → 轮转"路径:
-//  1. 未达阈值且非 Force → (false, nil),不建归档目录;
-//  2. flock(LOCK_EX) 活跃文件;
-//  3. 扫末信息(末 entry_hash / 末非 tx / 末时间戳);
-//  4. 原子写 <logPath>.tail(必须在文件变空之前);
-//  5. 清 attrs(不支持 → 跳过;失败 → 中止,不碰数据);
-//  6. rename 活跃 → archive/<ts>.jsonl;
-//  7. 新建空活跃 0640 + 设 attrs(尽力);
-//  8. 解锁;
-//  9. reconcile 归档(gzip 未压缩项 + 去除重复)。
+// Rotate takes the "size reached the threshold → rotate" path:
+//  1. below the threshold and not Force → (false, nil), no archive directory;
+//  2. flock(LOCK_EX) the active file;
+//  3. scan the tail info (last entry_hash / last non-tx / last timestamp);
+//  4. atomically write <logPath>.tail (must happen before the file empties);
+//  5. clear attrs (unsupported → skip; failure → abort without touching data);
+//  6. rename the active file → archive/<ts>.jsonl;
+//  7. create an empty active file 0640 + set attrs (best effort);
+//  8. unlock;
+//  9. reconcile the archive (gzip the uncompressed items + drop duplicates).
 //
-// 返回是否真的轮转。
+// Returns whether a rotation actually happened.
 func Rotate(opts RotateOptions) (bool, error) {
 	if opts.Attrs == nil {
 		opts.Attrs = CurrentAppendOnlyOps()
@@ -57,18 +60,19 @@ func Rotate(opts RotateOptions) (bool, error) {
 	}
 	if !opts.Force && opts.MaxSizeMB > 0 {
 		if fi.Size() < opts.MaxSizeMB*1024*1024 {
-			// 未达阈值:只做回收(reconcile),不轮转。
+			// Below the threshold: only reclaim (reconcile), no rotation.
 			return false, reconcileArchive(opts.ArchiveDir)
 		}
 	}
 
-	// 打开并持锁。
+	// Open and hold the lock.
 	f, err := os.OpenFile(opts.LogPath, os.O_RDWR|os.O_APPEND|syscall.O_NOFOLLOW, 0o640)
 	if err != nil {
 		return false, fmt.Errorf("audit: 轮转打开活跃文件失败: %w", err)
 	}
-	// 二重释放防护:defer 闭包拍下变量指针;手动 close 后 f = nil,
-	// defer 跳过(否则会在 fd 被后续 open 复用时关错文件)。
+	// Double-release guard: the defer closure captures the variable, not the
+	// fd; after a manual close f = nil so the defer skips it (otherwise it
+	// would close the wrong file once the fd is reused by a later open).
 	defer func() {
 		if f != nil {
 			_ = f.Close()
@@ -88,11 +92,12 @@ func Rotate(opts RotateOptions) (bool, error) {
 		return false, err
 	}
 	if seg.Entries == 0 {
-		// 空活跃文件:无需轮转,只回收。
+		// Empty active file: no rotation needed, only reclaim.
 		return false, reconcileArchive(opts.ArchiveDir)
 	}
 
-	// 4. 先落尾(活跃文件变空之前)。两行:全局链尾 + 最后非 tx(供 tx begin 播种)。
+	// 4. Write the tail first (before the active file empties). Two lines: the
+	// global chain tail + the last non-tx entry (for tx begin seeding).
 	if err := writeFileAtomic(TailPath(opts.LogPath), []byte(seg.Last+"\n"+seg.LastNonTx+"\n")); err != nil {
 		return false, fmt.Errorf("audit: 写 .tail 失败: %w", err)
 	}
@@ -101,7 +106,7 @@ func Rotate(opts RotateOptions) (bool, error) {
 		return false, fmt.Errorf("audit: 建归档目录失败: %w", err)
 	}
 
-	// 5. 清 attrs(仅当确实置了)。
+	// 5. Clear attrs (only when they are actually set).
 	if has, herr := opts.Attrs.HasAppend(opts.LogPath); herr == nil && has {
 		if cerr := opts.Attrs.ClearAppend(opts.LogPath); cerr != nil {
 			return false, fmt.Errorf("audit: 清除 append-only 失败(中止轮转): %w", cerr)
@@ -110,8 +115,9 @@ func Rotate(opts RotateOptions) (bool, error) {
 		return false, fmt.Errorf("audit: 探测 append-only 失败(中止轮转): %w", herr)
 	}
 
-	// 6. rename 到归档(未压缩,先用最终名)。段名 = <活跃 base>.<UTC 时间戳>.jsonl,
-	// 与 listArchiveSegments 的 prefix 过滤、segmentTime 的解析约定一致。
+	// 6. rename into the archive (uncompressed, using the final name). The
+	// segment name is <active base>.<UTC timestamp>.jsonl, matching
+	// listArchiveSegments' prefix filter and segmentTime's parsing contract.
 	name := filepath.Base(opts.LogPath) + "." + archiveSegmentName(seg.LastTimestamp, opts.Now)
 	dest := filepath.Join(opts.ArchiveDir, name+".jsonl")
 	dest = uniquePath(dest)
@@ -122,38 +128,41 @@ func Rotate(opts RotateOptions) (bool, error) {
 		return false, fmt.Errorf("audit: fsync 归档目录失败: %w", err)
 	}
 
-	// 7. 新建空活跃 + 尽力恢复 attrs。
+	// 7. Create an empty active file + restore attrs best effort.
 	nf, err := os.OpenFile(opts.LogPath, os.O_RDWR|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o640)
 	if err != nil {
 		return false, fmt.Errorf("audit: 新建活跃文件失败: %w", err)
 	}
 	_ = nf.Close()
 	if err := opts.Attrs.SetAppend(opts.LogPath); err != nil && !isAttrsUnsupported(err) {
-		// 尽力而为:已完成的轮转不回滚,仅让调用方可见(由 CLI 记 stderr)。
+		// Best effort: a rotation that already completed is not rolled back; the
+		// failure is only made visible to the caller (the CLI logs it on stderr).
 		fmt.Fprintf(os.Stderr, "audit: 警告: 恢复 append-only 失败: %v\n", err)
 	}
 
-	// 主动释放:defer 闭包看见 f=nil 跳过,避免后续 reconcileArchive 的 open
-	// 复用本 fd 后被误关。
+	// Release explicitly: the defer closure sees f=nil and skips, so the fd is
+	// not closed by mistake after reconcileArchive's open reuses it.
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 	_ = f.Close()
 	f = nil
 
-	// 9. 压缩归档(锁外亦可,此处仍在锁内但不再触碰活跃文件)。
+	// 9. Compress the archive (allowed outside the lock; still inside it here,
+	// but the active file is no longer touched).
 	return true, reconcileArchive(opts.ArchiveDir)
 }
 
-// PruneOptions 是 Prune 的输入。
+// PruneOptions is the input to Prune.
 type PruneOptions struct {
 	ArchiveDir string
-	LogPath    string // 活跃审计日志路径;空 → 默认 base "audit.jsonl"
+	LogPath    string // active audit log path; empty → default base "audit.jsonl"
 	RetainDays int64
 	Now        time.Time
 }
 
-// Prune 按 rotated_at(取文件名时间戳)删除早于 now-retainDays 的最老前缀段,
-// 并把其链骨写入 <archive>/pruned.jsonl(append-only),使 VerifyChain 仍可锚定。
-// 返回删除的段数。
+// Prune deletes the oldest prefix of segments older than now-retainDays
+// (rotated_at taken from the filename timestamp) and writes their chain bones
+// into <archive>/pruned.jsonl (append-only) so VerifyChain can still anchor.
+// Returns the number of deleted segments.
 func Prune(opts PruneOptions) (int, error) {
 	if opts.Now.IsZero() {
 		opts.Now = time.Now().UTC()
@@ -171,11 +180,11 @@ func Prune(opts PruneOptions) (int, error) {
 	}
 	cutoff := opts.Now.Add(-time.Duration(opts.RetainDays) * 24 * time.Hour)
 
-	// 选出最老的、超过保留期的连续前缀。
+	// Select the oldest continuous prefix that exceeded the retention period.
 	var pruneFiles []string
 	for _, p := range segs {
 		if _, ok := segmentTime(p); !ok {
-			break // 时间戳解析失败:保守停止
+			break // timestamp parsing failed: stop conservatively
 		}
 		ts, _ := segmentTime(p)
 		if ts.After(cutoff) {
@@ -187,7 +196,7 @@ func Prune(opts PruneOptions) (int, error) {
 		return 0, nil
 	}
 
-	// 累积被删前缀的骨头与 tx 尾。
+	// Accumulate the bones and tx tails of the pruned prefix.
 	var pruned []PrunedSegment
 	prefixTx := map[string]string{}
 	for _, p := range pruneFiles {
@@ -201,7 +210,8 @@ func Prune(opts PruneOptions) (int, error) {
 		}
 	}
 
-	// 找第一个保留段,算 inherited_tx(前缀 ∩ 保留段)。
+	// Find the first retained segment and compute inherited_tx (prefix ∩
+	// retained segment).
 	inherited := []InheritedTx{}
 	for _, p := range segs {
 		if containsString(pruneFiles, p) {

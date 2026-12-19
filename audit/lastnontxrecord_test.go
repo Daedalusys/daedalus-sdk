@@ -1,8 +1,10 @@
 package audit
 
-// lastnontxrecord_test.go —— 无界回溯: 尾部挂任意长 in-tx 段时,
-// lastNonTxRecord 必须持续扩块命中其前最近一条非 tx 记录(旧 2 行窗口的
-// lastEntryHash 在该夹具下只能见到尾部 tx 行 → 本测试是该误规格的防回归)。
+// lastnontxrecord_test.go — unbounded backtracking: when an arbitrarily long
+// in-tx segment hangs off the tail, lastNonTxRecord must keep widening the
+// window until it hits the nearest non-tx record before it (the old 2-line
+// window of lastEntryHash sees only the tail tx lines on this fixture → this
+// test is the regression guard against that mis-specification).
 
 import (
 	"os"
@@ -12,9 +14,11 @@ import (
 )
 
 func TestLastNonTxRecord_UnboundedWalkPastLongTxTail(t *testing.T) {
-	// 无界回溯钉桩: 尾部挂 **5 条连续 in-tx 记录**(每条 args ~1200 字节, 合计 >4096,
-	// 跨越多个回溯块)——旧 lastEntryHash 的 2 行窗口只能见尾部两行 tx, 必返回创世;
-	// lastNonTxRecord 必须持续扩块直至命中其前那条非 tx 记录。
+	// Unbounded-backtracking fixture: the tail carries **5 consecutive in-tx
+	// records** (each with ~1200 bytes of args, >4096 in total, spanning several
+	// backtrack chunks) — the old 2-line window of lastEntryHash sees only the
+	// last two tx lines and must return the genesis; lastNonTxRecord has to
+	// keep widening the window until it hits the non-tx record before them.
 	p := filepath.Join(t.TempDir(), "mixed.jsonl")
 	big := strings.Repeat("x", 1200)
 	if _, err := LogAudit(Entry{Identity: "cli", Tool: "early", Args: mustParse(t, `{}`), LogPath: p}); err != nil {
@@ -32,7 +36,8 @@ func TestLastNonTxRecord_UnboundedWalkPastLongTxTail(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// 前提自检: 5 条 tx 尾行合计必须超过单个回溯块, 否则本测试钉不住"无界"。
+	// Precondition self-check: the 5 tx tail lines together must exceed one
+	// backtrack chunk, otherwise this test cannot pin "unbounded".
 	txTail := 5 * (1200 + 100)
 	if txTail <= tailChunkSize {
 		t.Fatal("夹具尾部 tx 段未超过 tailChunkSize, 无法证明无界回溯")
@@ -57,8 +62,9 @@ func TestLastNonTxRecord_UnboundedWalkPastLongTxTail(t *testing.T) {
 }
 
 func TestLastNonTxRecord_ExhaustsToGenesisFalse(t *testing.T) {
-	// BOE 且全程无 tx 记录: 空文件与"纯 tx 文件"都必须返回 (零值, false, nil),
-	// 由调用方(daedalus-tx begin)替换 64 零创世。
+	// BOE reached with no tx record anywhere: both an empty file and a
+	// "pure tx file" must return (zero value, false, nil), which the caller
+	// (daedalus-tx begin) replaces with the 64-zero genesis.
 	t.Run("空文件", func(t *testing.T) {
 		p := filepath.Join(t.TempDir(), "empty.jsonl")
 		f, err := os.Create(p)

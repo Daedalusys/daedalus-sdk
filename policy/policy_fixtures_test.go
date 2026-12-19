@@ -1,8 +1,9 @@
 // Shared fixtures for the policy package test suite.
 //
-// internal/policy 的行为测试:policy.toml 的解析优先级、fail-closed 校验、
-// ALLOW_COMMANDS REPLACE 语义、Default() 与既有硬编码常量的逐项一致性,
-// 以及 WithPolicy/WithAllowedDirs 注入缝的真实生效证明。
+// Behavior tests for internal/policy: policy.toml resolution priority,
+// fail-closed validation, ALLOW_COMMANDS REPLACE semantics, item-by-item
+// agreement between Default() and the existing hard-coded constants, and proof
+// that the WithPolicy/WithAllowedDirs injection seams really take effect.
 package policy_test
 
 import (
@@ -10,7 +11,7 @@ import (
 	"testing"
 )
 
-// testdataPath 返回测试夹具的绝对路径。
+// testdataPath returns the absolute path of a test fixture.
 func testdataPath(t *testing.T, name string) string {
 	t.Helper()
 	p, err := filepath.Abs(filepath.Join("testdata", name))

@@ -1,8 +1,9 @@
 package audit
 
-// allow: SIZE_OK —— lastNonTxRecord 必须住在本文件:它与 LogAudit 哈希派发、
-// Record/Entry 的 tx 字段是同一条件扩展的三块拼图;可独立搬运的 payloadFor /
-// ComputeEntryHashRecord / recordFromValue 已外迁 hashtx.go。
+// allow: SIZE_OK — lastNonTxRecord must live in this file: it, the LogAudit
+// hash dispatch and the tx fields of Record/Entry are three pieces of the same
+// conditional extension; the independently movable payloadFor /
+// ComputeEntryHashRecord / recordFromValue live in hashtx.go.
 
 import (
 	"crypto/sha256"
@@ -16,22 +17,24 @@ import (
 	"time"
 )
 
-// 哈希链与默认值常量, 与 audit-log.py 的常量逐一对应。
+// Hash-chain and default-value constants, one-to-one with audit-log.py.
 const (
-	// GenesisHash 是创世 prev_hash(空文件/无有效尾行时使用), Python GENESIS_HASH = "0"*64。
+	// GenesisHash is the genesis prev_hash (used for an empty file or no valid
+	// tail line), Python GENESIS_HASH = "0"*64.
 	GenesisHash = "0000000000000000000000000000000000000000000000000000000000000000"
-	// DefaultPolicyVersion 对应 Python POLICY_VERSION = "1.0"。
+	// DefaultPolicyVersion matches Python POLICY_VERSION = "1.0".
 	DefaultPolicyVersion = "1.0"
-	// EnvLogPath 对应 Python AUDIT_LOG_PATH 的环境变量覆盖。
+	// EnvLogPath is the env-var override matching Python AUDIT_LOG_PATH.
 	EnvLogPath = "DAEDALUS_AUDIT_LOG_PATH"
-	// systemLogPath 对应 Python 的 /var/log/daedalus/audit.jsonl 默认值。
+	// systemLogPath matches Python's /var/log/daedalus/audit.jsonl default.
 	systemLogPath = "/var/log/daedalus/audit.jsonl"
-	// tailChunkSize 对应 Python get_last_entry_hash 的 buffer_size = 4096。
+	// tailChunkSize matches buffer_size = 4096 in Python get_last_entry_hash.
 	tailChunkSize = 4096
 )
 
-// DefaultLogPath 复刻 audit-log.py 同名逻辑: 环境变量优先, 否则系统默认路径。
-// (argparse 的 --log-path 默认值即该常量, 显式旗标仍可覆盖环境变量。)
+// DefaultLogPath reproduces audit-log.py's logic: environment variable first,
+// otherwise the system default path. (The --log-path argparse default is that
+// same constant; an explicit flag still overrides the environment.)
 func DefaultLogPath() string {
 	if v := os.Getenv(EnvLogPath); v != "" {
 		return v
@@ -39,22 +42,26 @@ func DefaultLogPath() string {
 	return systemLogPath
 }
 
-// ComputeEntryHash 计算审计条目哈希, 等价 audit-log.py 的 compute_entry_hash。
+// ComputeEntryHash computes the audit entry hash, equivalent to audit-log.py's
+// compute_entry_hash.
 //
-// args 参数传**已规范化**的 args_str(由 Value.ArgsString 产出, 语义等价 Python 端
-// 接收 args 后内部的 json.dumps 规范化); 载荷拼接顺序严禁改动:
+// The args parameter takes the **canonicalized** args_str (produced by
+// Value.ArgsString, semantically equivalent to the Python side's internal
+// json.dumps canonicalization of the received args); the payload concatenation
+// order must never change:
 //
 //	payload = timestamp + identity + tool + args_str + outcome + prev_hash
-//	entry_hash = SHA-256(payload.encode("utf-8")).hexdigest()   # 小写十六进制
+//	entry_hash = SHA-256(payload.encode("utf-8")).hexdigest()   # lowercase hex
 func ComputeEntryHash(timestamp, identity, tool, args, outcome, prevHash string) string {
 	payload := timestamp + identity + tool + args + outcome + prevHash
 	sum := sha256.Sum256([]byte(payload))
 	return hex.EncodeToString(sum[:])
 }
 
-// Record 是一条完整审计记录, 字段与 audit-log.py 的 record dict 一致;
-// tx 三元组是可选扩展: 仅当 TxID 非空时落盘(tx_id/tx_step/tx_prev_hash)
-// 且参与哈希载荷(见 payloadFor), 非 tx 记录与金样逐字节兼容。
+// Record is one complete audit record, with fields matching audit-log.py's
+// record dict; the tx triple is an optional extension: only a non-empty TxID
+// persists it (tx_id/tx_step/tx_prev_hash) and includes it in the hash payload
+// (see payloadFor), so non-tx records stay byte-identical to the golden sample.
 type Record struct {
 	Timestamp     string
 	Identity      string
@@ -64,15 +71,18 @@ type Record struct {
 	Outcome       string
 	PrevHash      string
 	EntryHash     string
-	TxID          string // 事务 ID; "" 表示非 tx 条目(发射与哈希判据均以此为准)
-	TxStep        int    // 事务内步序号(begin=0, apply/rollback 递增)
-	TxPrevHash    string // 同事务前一步的 entry_hash(创世 = 最近非 tx 条目的哈希)
+	TxID          string // transaction ID; "" means a non-tx entry (both emission and hashing key off this)
+	TxStep        int    // step number within the tx (begin=0, increments on apply/rollback)
+	TxPrevHash    string // entry_hash of the previous step in the same tx (genesis = hash of the latest non-tx entry)
 }
 
-// toValue 按 Python dict 插入序组装记录对象(stdout 依赖该字段序)。
+// toValue assembles the record object in Python dict insertion order (stdout
+// depends on that field order).
 //
-// 前 8 键恒用 set() 落盘(金样逐字节锚点); tx 三元组**仅当 TxID 非空**时经
-// setIfNonEmpty 条件追加。非 tx 记录由此保证零新键 → 磁盘行与既有金样完全一致。
+// The first 8 keys always go through set() (the byte-exact golden anchor); the
+// tx triple is appended conditionally via setIfNonEmpty **only when TxID is
+// non-empty**. Non-tx records therefore add no new keys, so their on-disk lines
+// stay byte-identical to the existing golden sample.
 func (r *Record) toValue() *Value {
 	v := NewObject()
 	v.set("timestamp", NewString(r.Timestamp))
@@ -91,36 +101,41 @@ func (r *Record) toValue() *Value {
 	return v
 }
 
-// Line 返回日志文件中的一行(不含换行符), 等价 json.dumps(record, sort_keys=True)。
+// Line returns one log-file line (without the newline), equivalent to
+// json.dumps(record, sort_keys=True).
 func (r *Record) Line() string {
 	return encodeValue(r.toValue(), modeLine).String()
 }
 
-// IndentJSON 返回 CLI stdout 的格式化记录, 等价 json.dumps(record, indent=2):
-// 不排序(保持字段插入序), 嵌套 args 保持输入文档键序。
+// IndentJSON returns the formatted record for CLI stdout, equivalent to
+// json.dumps(record, indent=2): unsorted (insertion order preserved), with
+// nested args keeping the input document's key order.
 func (r *Record) IndentJSON() string {
 	return encodeValue(r.toValue(), modeStdout).String()
 }
 
-// Entry 是 LogAudit 的输入(参数 >3 个的字段聚合为类型化值对象)。
+// Entry is the input to LogAudit (fields beyond the first three args are
+// grouped into a typed value object).
 type Entry struct {
-	Identity      string // 调用者 ID(默认由 CLI 填 "cli")
-	Tool          string // 工具名, 必填
-	Args          *Value // nil 视为 {}
-	Outcome       string // "" 视为 "success"
-	PolicyVersion string // "" 视为 DefaultPolicyVersion
-	LogPath       string // "" 视为 DefaultLogPath()
-	TxID          string // 事务 ID; 非空即触发发射与哈希的条件扩展
-	TxStep        int    // 事务内步序号(仅 TxID 非空时有意义; begin=0)
-	TxPrevHash    string // 同事务前一步 entry_hash(仅 TxID 非空时落盘并参与哈希)
+	Identity      string // caller ID (the CLI fills "cli" by default)
+	Tool          string // tool name, required
+	Args          *Value // nil is treated as {}
+	Outcome       string // "" is treated as "success"
+	PolicyVersion string // "" is treated as DefaultPolicyVersion
+	LogPath       string // "" is treated as DefaultLogPath()
+	TxID          string // transaction ID; non-empty triggers the conditional emission and hash extension
+	TxStep        int    // step number within the tx (meaningful only when TxID is non-empty; begin=0)
+	TxPrevHash    string // entry_hash of the previous step in the same tx (persisted and hashed only when TxID is non-empty)
 }
 
-// LogAudit 追加一条哈希链审计条目, 等价 audit-log.py 的 log_audit。
+// LogAudit appends one hash-chained audit entry, equivalent to audit-log.py's
+// log_audit.
 //
-// 并发协议: 打开(a+ 等价 O_RDWR|O_CREATE|O_APPEND) → flock(LOCK_EX) →
-// 读尾行 prev_hash → 写行 → flush → LOCK_UN(由 defer 在 Close 前释放)。
-// 锁加在**日志文件本身**的 fd 上, 与 Python fcntl.flock(f.fileno(), LOCK_EX) 同语义,
-// 与外部 Python 写入方互斥, 保证链计算无竞态。
+// Concurrency protocol: open (a+, i.e. O_RDWR|O_CREATE|O_APPEND) → flock(LOCK_EX)
+// → read the tail line's prev_hash → write the line → flush → LOCK_UN (released
+// by defer before Close). The lock sits on the fd of the **log file itself**,
+// matching Python's fcntl.flock(f.fileno(), LOCK_EX), so it excludes external
+// Python writers and keeps chain computation race-free.
 func LogAudit(e Entry) (*Record, error) {
 	if e.Args == nil {
 		e.Args = NewObject()
@@ -135,7 +150,8 @@ func LogAudit(e Entry) (*Record, error) {
 		e.LogPath = DefaultLogPath()
 	}
 
-	// 目录不存在则尽力创建, 失败静默忽略(留给 open 报错)。
+	// Create the directory best-effort if absent; failures are ignored silently
+	// (open reports the error).
 	if dir := filepath.Dir(e.LogPath); dir != "" {
 		if _, err := os.Stat(dir); os.IsNotExist(err) {
 			_ = os.MkdirAll(dir, 0o755)
@@ -149,8 +165,10 @@ func LogAudit(e Entry) (*Record, error) {
 	defer f.Close()
 	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
 
-	// 段间播种:活跃文件为空(轮转刚发生)时,prev 取 <logPath>.tail 的上一段尾哈希;
-	// 缺失/非法 → 空串,下面回退 lastEntryHash(空文件 → GenesisHash)。
+	// Cross-segment seeding: when the active file is empty (rotation just
+	// happened), prev comes from the previous segment's tail hash in
+	// <logPath>.tail; missing/invalid yields "", which falls back to
+	// lastEntryHash below (empty file → GenesisHash).
 	var prevHash string
 	if fi, ferr := f.Stat(); ferr == nil && fi.Size() == 0 {
 		prevHash = readChainSeed(e.LogPath)
@@ -159,13 +177,17 @@ func LogAudit(e Entry) (*Record, error) {
 		prevHash = lastEntryHash(f)
 	}
 
-	// 事务创世播种: 条目带 TxID 却未显式携带 tx_prev_hash 时, 在**同一把
-	// LOCK_EX 之下**复用 lastNonTxRecord 从刚回溯过的日志尾部取最近一条非 tx 记录的
-	// entry_hash 作为播种值(回溯至 BOE 仍无 → 64 零 GenesisHash)。播种发生在哈希计算
-	// **之前**, 使 tx 载荷扩展(payloadFor)与落盘键(tx_prev_hash)都吃到播种后的值,
-	// 与 Verify 前向遍历维护的 lastNonTxHash 快照判据同源(确定、无竞态)。
-	// 显式传入 TxPrevHash 的(apply/rollback 事务内步链)一律原样尊重, 绝不覆盖。
-	// 门控条件是 `TxID != ""`, 故非 tx 条目根本不进入本分支 → 金样字节兼容零回归。
+	// Tx genesis seeding: when an entry carries TxID without an explicit
+	// tx_prev_hash, reuse lastNonTxRecord under the **same LOCK_EX** to take the
+	// entry_hash of the latest non-tx record from the log tail just walked
+	// (nothing back to BOE → 64-zero GenesisHash). Seeding happens **before**
+	// hash computation so both the tx payload extension (payloadFor) and the
+	// persisted key (tx_prev_hash) see the seeded value, sharing Verify's
+	// forward-walk lastNonTxHash snapshot criterion (deterministic, race-free).
+	// An explicitly passed TxPrevHash (the apply/rollback in-tx step chain) is
+	// always honored verbatim and never overwritten.
+	// The gate is `TxID != ""`, so non-tx entries never enter this branch →
+	// zero-regression byte compatibility with the golden sample.
 	if e.TxID != "" && e.TxPrevHash == "" {
 		rec, found, err := lastNonTxRecord(f)
 		if err != nil {
@@ -174,8 +196,10 @@ func LogAudit(e Entry) (*Record, error) {
 		if found {
 			e.TxPrevHash = rec.EntryHash
 		} else if fi, ferr := f.Stat(); ferr == nil && fi.Size() == 0 {
-			// 轮转后空活跃:上一段最后的非 tx 在归档里,靠 .tail 第二行播种;
-			// 缺失则降 Genesis(首次部署无 .tail 的正常路径)。
+			// Empty active file after rotation: the previous segment's last
+			// non-tx record is in the archive, seeded from the .tail second
+			// line; missing falls back to Genesis (the normal path on a fresh
+			// deployment with no .tail).
 			if seed := readLastNonTxSeed(e.LogPath); seed != "" {
 				e.TxPrevHash = seed
 			} else {
@@ -187,8 +211,9 @@ func LogAudit(e Entry) (*Record, error) {
 	}
 
 	timestamp := FormatTimestamp(time.Now())
-	// 哈希派发: TxID 非空走记录形态(含 tx 载荷扩展),
-	// 否则沿用 6 参常量路径 → 非 tx 条目哈希与旧实现逐字节相同。
+	// Hash dispatch: a non-empty TxID takes the record form (with the tx payload
+	// extension), otherwise the 6-arg constant path → non-tx entry hashes stay
+	// byte-identical to the old implementation.
 	argsStr := e.Args.ArgsString()
 	var entryHash string
 	if e.TxID != "" {
@@ -215,7 +240,8 @@ func LogAudit(e Entry) (*Record, error) {
 		TxPrevHash:    e.TxPrevHash,
 	}
 
-	// a+ 模式下写恒追加; 与 Python f.seek(0, SEEK_END) 等效的防御性定位。
+	// In a+ mode writes always append; this defensive seek is equivalent to
+	// Python's f.seek(0, SEEK_END).
 	if _, err := f.Seek(0, io.SeekEnd); err != nil {
 		return nil, fmt.Errorf("audit: 定位文件末尾失败: %w", err)
 	}
@@ -228,12 +254,15 @@ func LogAudit(e Entry) (*Record, error) {
 	return rec, nil
 }
 
-// openLocked 打开活跃文件并持 LOCK_EX,同时做 inode 复验以对抗轮转竞态:
+// openLocked opens the active file holding LOCK_EX and re-verifies the inode to
+// defend against the rotation race:
 //
-// 写者协议是“open → flock(文件自身)”。轮转若在写者 open 之后 rename 了活跃
-// 文件,写者拿到的是旧 inode,写进去会落到归档段。openLocked 在 flock 成功后
-// 用 fstat 与 stat(path) 比 inode:不等(或路径短暂缺失)就解锁、关闭、重开,
-// 有界重试。O_NOFOLLOW 拒绝符号链接换址,建文件恒 0640。
+// The writer protocol is "open → flock(the file itself)". If rotation renames
+// the active file after the writer's open, the writer holds the old inode and
+// its writes would land in the archived segment. After flock succeeds,
+// openLocked compares fstat with stat(path): a mismatch (or a briefly missing
+// path) unlocks, closes and reopens, with bounded retries. O_NOFOLLOW refuses
+// symlink redirection, and files are always created 0640.
 func openLocked(path string) (*os.File, error) {
 	for attempt := 0; attempt < 5; attempt++ {
 		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o640)
@@ -249,18 +278,22 @@ func openLocked(path string) (*os.File, error) {
 		if ferr == nil && perr == nil && os.SameFile(fi, pi) {
 			return f, nil
 		}
-		// 不匹配:文件在 open 与 flock 之间被轮转走。解锁、关闭、重试。
+		// Mismatch: the file was rotated away between open and flock. Unlock,
+		// close, retry.
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		_ = f.Close()
 	}
 	return nil, fmt.Errorf("audit: 日志文件 %s inode 复验重试耗尽(持续被轮转)", path)
 }
 
-// FormatTimestamp 复刻 datetime.datetime.now(datetime.timezone.utc).isoformat()。
+// FormatTimestamp reproduces
+// datetime.datetime.now(datetime.timezone.utc).isoformat().
 //
-// 输出 "YYYY-MM-DDTHH:MM:SS.ffffff+00:00"; **微秒为 0 时 Python 省略整个小数秒段**
-// (与 audit-log.py 的隐性契约, 断链高发点, 单独成函数便于测试该怪癖)。
-// 纳秒按 Python 习惯向零截断为微秒, 不做四舍五入。
+// Output is "YYYY-MM-DDTHH:MM:SS.ffffff+00:00"; **when microseconds are 0,
+// Python omits the whole fractional-seconds part** (an implicit contract with
+// audit-log.py and a frequent chain-break source, so it lives in its own
+// function to test that quirk). Nanoseconds truncate toward zero to
+// microseconds as Python does, without rounding.
 func FormatTimestamp(t time.Time) string {
 	t = t.UTC()
 	base := t.Format("2006-01-02T15:04:05")
@@ -270,12 +303,14 @@ func FormatTimestamp(t time.Time) string {
 	return base + "+00:00"
 }
 
-// lastEntryHash 镜像 audit-log.py 的 get_last_entry_hash(f):
-// 自文件末尾按 4096 字节块回溯, 收集"最后一个换行边界块"内的行,
-// 倒序找第一条非空且可解析为对象、含 entry_hash 的行; 找不到返回 GenesisHash。
+// lastEntryHash mirrors audit-log.py's get_last_entry_hash(f): walk back from
+// the end of the file in 4096-byte chunks, collect the lines inside the "last
+// newline-bounded chunk", and scan in reverse for the first non-empty line that
+// parses as an object carrying entry_hash; if none, return GenesisHash.
 //
-// 回溯算法逐行复刻(含"块首行被截断则解析失败跳过"的 Python 同源行为),
-// 保证两侧对畸形/超大尾行的 prev_hash 判定完全一致。
+// The walk reproduces line for line (including the Python-side behavior of
+// skipping a chunk's first line when it is truncated and unparseable), so both
+// sides agree on prev_hash for malformed or oversized tail lines.
 func lastEntryHash(f *os.File) string {
 	size, err := f.Seek(0, io.SeekEnd)
 	if err != nil || size == 0 {
@@ -323,8 +358,9 @@ func lastEntryHash(f *os.File) string {
 		if !v.IsObject() {
 			continue
 		}
-		// Python: return str(data["entry_hash"]) —— 仅字符串 kind 与哈希链实态一致,
-		// 其余类型视为损坏并继续向更早行回溯。
+		// Python: return str(data["entry_hash"]) — only the string kind matches
+		// the hash-chain reality; any other type is treated as corrupt and the
+		// scan continues to earlier lines.
 		if eh, ok := v.LookupString("entry_hash"); ok {
 			return eh
 		}
@@ -332,20 +368,29 @@ func lastEntryHash(f *os.File) string {
 	return GenesisHash
 }
 
-// lastNonTxRecord 自文件末尾**无界**回溯最近一条完整解析且 TxID 为空(非 tx)的记录。
+// lastNonTxRecord walks back **without bound** from the end of the file to the
+// latest fully parsed record whose TxID is empty (non-tx).
 //
-// 与 lastEntryHash 的关系与差异(关键设计):
-//   - lastEntryHash 收集到"最后一个换行边界块"(≤2 行窗口)即停, 尾部若挂任意长的
-//     in-tx 段会直接返回该段的哈希或创世值 —— 无法回答"最后一条非 tx 条目是谁";
-//   - 本函数持续按 tailChunkSize 块向 BOE 扩窗, 行边界规则与"块首行截断则本轮跳过、
-//     下一轮补全后再扫"的容忍行为与 lastEntryHash 同源(pySplitLines), 但扫描无界:
-//     已定界且扫过的行计数(done)避免重复解析; 解析失败/损坏/非对象/in-tx 行一律跳过。
+// Relation to and difference from lastEntryHash (key design):
+//   - lastEntryHash stops at the "last newline-bounded chunk" (a ≤2-line
+//     window); if the tail carries an arbitrarily long in-tx segment it returns
+//     that segment's hash or the genesis value, so it cannot answer "who is the
+//     last non-tx entry";
+//   - this function keeps widening the window by tailChunkSize chunks toward
+//     BOE; its line-boundary rule and its tolerance for "a truncated chunk's
+//     first line is skipped this round and scanned once completed next round"
+//     share lastEntryHash's source (pySplitLines), but the scan is unbounded:
+//     the count of already delimited and scanned lines (done) avoids re-parsing;
+//     unparseable / corrupt / non-object / in-tx lines are all skipped.
 //
-// 返回 (记录, true, nil) 命中; (零值, false, nil) 表示回溯至 BOE 仍无非 tx 记录
-// (含空文件), 由调用方(daedalus-tx begin)替换为 64 零创世哈希; I/O 失败返回 error。
+// Returns (record, true, nil) on a hit; (zero value, false, nil) means the walk
+// reached BOE with no non-tx record (empty file included), which the caller
+// (daedalus-tx begin) replaces with the 64-zero genesis hash; an I/O failure
+// returns an error.
 //
-// 副作用: 结束时会把 f 的读指针定位在命中行所在偏移之前; 调用方(LogAudit)本就
-// 在写前显式 Seek(0, io.SeekEnd), 不依赖此状态。
+// Side effect: on exit f's read offset sits before the hit line's offset; the
+// caller (LogAudit) already seeks explicitly to (0, io.SeekEnd) before writing
+// and does not rely on this state.
 func lastNonTxRecord(f *os.File) (Record, bool, error) {
 	size, err := f.Seek(0, io.SeekEnd)
 	if err != nil {
@@ -356,8 +401,8 @@ func lastNonTxRecord(f *os.File) (Record, bool, error) {
 	}
 
 	offset := size
-	var buf []byte // 已读入的尾部文本 [offset, size)
-	seen := 0      // buf 内末尾已扫描过的完整行数(扩块只增头部, 尾部分行稳定)
+	var buf []byte // tail text read so far [offset, size)
+	seen := 0      // trailing complete lines in buf already scanned (widening only prepends to the head, so the tail split is stable)
 
 	for {
 		readSize := int64(tailChunkSize)
@@ -378,9 +423,12 @@ func lastNonTxRecord(f *os.File) (Record, bool, error) {
 		}
 		buf = append(chunk[:n:n], buf...)
 		lines := pySplitLines(string(buf))
-		// 本轮新行 = 头部新增(含上一轮截断留待补全的 lines[0]); 末尾 seen 行跳过。
-		// next > 0 时头部第一行仍可能被块界截断 → 本轮不扫, 留待补全(容忍规则与
-		// lastEntryHash 的截断跳行同源, 但扩窗无界、可越过任意长 in-tx 尾段)。
+		// This round's new lines = the head additions (including lines[0] left
+		// truncated last round); the trailing seen lines are skipped.
+		// When next > 0 the head's first line may still be cut by the chunk
+		// boundary → not scanned this round, left for completion (the same
+		// tolerance as lastEntryHash's truncation skip, but with an unbounded
+		// window that crosses arbitrarily long in-tx tail segments).
 		lower := 0
 		if next > 0 {
 			lower = 1
@@ -396,20 +444,21 @@ func lastNonTxRecord(f *os.File) (Record, bool, error) {
 			}
 			rec, ok := recordFromValue(v)
 			if !ok || rec.TxID != "" {
-				continue // 损坏行容忍跳过 / in-tx 行: 继续向更早回溯
+				continue // corrupt lines are skipped / in-tx lines: keep walking back
 			}
 			return rec, true, nil
 		}
 		seen = len(lines) - lower
 		if next == 0 {
-			break // 已扫至 BOE, 全程无非 tx 记录
+			break // reached BOE with no non-tx record
 		}
 		offset = next
 	}
 	return Record{}, false, nil
 }
 
-// pySplitLines 近似 Python str.splitlines: 以 \n / \r\n / \r 断行且不产出尾部空行。
+// pySplitLines approximates Python's str.splitlines: splits on \n / \r\n / \r
+// and emits no trailing empty line.
 func pySplitLines(s string) []string {
 	var out []string
 	start := 0

@@ -17,10 +17,11 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/shellpolicy"
 )
 
-// TestDefault_MatchesExistingConstants 是防双源漂移的钉子测试:
-// Default() 必须与 internal/shellpolicy、internal/pathguard 的
-// 既有硬编码常量逐项一致(16 命令 / 4 bin 目录 / 9 前缀 / 5 blocked /
-// CLEAN_ENV / 30s / fs 3 目录 / 审计路径)。
+// TestDefault_MatchesExistingConstants is the pin test against two-source
+// drift: Default() must agree item by item with the existing hard-coded
+// constants of internal/shellpolicy and internal/pathguard (16 commands / 4
+// bin dirs / 9 prefixes / 5 blocked / CLEAN_ENV / 30s / 3 fs dirs / audit
+// path).
 func TestDefault_MatchesExistingConstants(t *testing.T) {
 	d := policy.Default()
 
@@ -30,7 +31,7 @@ func TestDefault_MatchesExistingConstants(t *testing.T) {
 	if len(shellpolicy.DefaultAllowCommands) != 16 {
 		t.Fatalf("shellpolicy 默认集数量异常: %d", len(shellpolicy.DefaultAllowCommands))
 	}
-	assertPolicyEqual(t, d, policy.Default(), "self") // 结构比较器的自反冒烟
+	assertPolicyEqual(t, d, policy.Default(), "self") // reflexive smoke test of the struct comparator
 
 	for cmd := range shellpolicy.DefaultAllowCommands {
 		if !slices.Contains(d.Shell.AllowedCommands, cmd) {
@@ -62,8 +63,8 @@ func TestDefault_MatchesExistingConstants(t *testing.T) {
 	}
 }
 
-// assertPolicyEqual 深度比对两份策略的语义集合(列表按升序比较,
-// 与书写顺序无关)。
+// assertPolicyEqual deeply compares the semantic sets of two policies (lists
+// compared ascending, independent of the written order).
 func assertPolicyEqual(t *testing.T, got, want *policy.Policy, label string) {
 	t.Helper()
 	sorted := func(s []string) []string { out := slices.Clone(s); slices.Sort(out); return out }
@@ -122,9 +123,10 @@ func assertPolicyEqual(t *testing.T, got, want *policy.Policy, label string) {
 	}
 }
 
-// TestPolicy_DefaultHasConfirmationSection 锁定 Default() 的 [confirmation]
-// 段值:ttl_seconds 必须 = 900(与 confirmation.ConfirmTokenTTL 默认 15 分钟对齐),
-// max_pending_tokens = 1000 是单进程未消费令牌上限的文档化基线。
+// TestPolicy_DefaultHasConfirmationSection pins the [confirmation] section
+// values of Default(): ttl_seconds must be 900 (aligned with the default 15
+// minutes of confirmation.ConfirmTokenTTL), and max_pending_tokens = 1000 is
+// the documented baseline for the per-process cap of unconsumed tokens.
 func TestPolicy_DefaultHasConfirmationSection(t *testing.T) {
 	d := policy.Default()
 	if d.Confirmation.TTLSeconds != 900 {
@@ -135,9 +137,10 @@ func TestPolicy_DefaultHasConfirmationSection(t *testing.T) {
 	}
 }
 
-// TestPolicy_DefaultHasDiskCleanSection 锁定 Default() 的 [diskclean] 段值:
-// allowed_write_dirs 至少含 /var/log/journal + /var/cache/dnf + /var/lib/systemd/coredump
-// (issue #1 数据源三大类);old_kernel_dir_pattern 必须 = "/boot"。
+// TestPolicy_DefaultHasDiskCleanSection pins the [diskclean] section values of
+// Default(): allowed_write_dirs must contain at least /var/log/journal +
+// /var/cache/dnf + /var/lib/systemd/coredump (the three data-source families);
+// old_kernel_dir_pattern must be "/boot".
 func TestPolicy_DefaultHasDiskCleanSection(t *testing.T) {
 	d := policy.Default()
 	required := []string{"/var/log/journal", "/var/cache/dnf", "/var/lib/systemd/coredump"}
@@ -151,8 +154,9 @@ func TestPolicy_DefaultHasDiskCleanSection(t *testing.T) {
 	}
 }
 
-// TestPolicy_DefaultHasAuditStateThresholds 锁定 Default() 的轮转阈值:
-// audit.max_size_mb=256 / audit.retain_days=30 / state.max_size_mb=64。
+// TestPolicy_DefaultHasAuditStateThresholds pins Default()'s rotation
+// thresholds: audit.max_size_mb=256 / audit.retain_days=30 /
+// state.max_size_mb=64.
 func TestPolicy_DefaultHasAuditStateThresholds(t *testing.T) {
 	d := policy.Default()
 	if d.Audit.MaxSizeMB != 256 {
@@ -166,9 +170,11 @@ func TestPolicy_DefaultHasAuditStateThresholds(t *testing.T) {
 	}
 }
 
-// TestPolicy_DefaultEnabledKinds_IncludesFile 钉死 file kind 进入默认启用
-// 白名单:file 的回滚点是 agent 内建的单文件 copy,不经宿主 provider,
-// 但 kind 本身必须在 policy 网关放行,否则该 kind 的任何资源都被 fail-closed 拒。
+// TestPolicy_DefaultEnabledKinds_IncludesFile pins that the file kind enters
+// the default enable-list: file's rollback point is the agent's built-in
+// single-file copy, not a host provider, but the kind itself must be let
+// through by the policy gateway, otherwise every resource of that kind is
+// rejected fail-closed.
 func TestPolicy_DefaultEnabledKinds_IncludesFile(t *testing.T) {
 	p := policy.Default()
 	found := false
