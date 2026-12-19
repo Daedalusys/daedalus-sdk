@@ -1,19 +1,21 @@
-// Package secretprovider 钉 SecretProvider slot 的第一批 contract
-// 消费者为 blueprint secret 源(KWallet / systemd-creds 接入项)。
+// Package secretprovider pins the first SecretProvider slot contract; consumers are
+// blueprint secret sources (KWallet / systemd-creds integration).
 //
-// 职责边界(契约缝·零运行时,镜像 internal/controller 先例):
-//   - 本包只有接口、引用形状、脱敏值类型与哨兵错误,**没有任何实现**、
-//     没有注册表;provider 接线归消费方 cmd/daemon 构造期。
-//   - 语义单一事实源见仓内 docs/provider-slot.md §2;接口形状改动
-//     = SDK 公开面增量,须联动文档与评审。
+// Responsibility boundary (contract seam, zero runtime, mirroring internal/controller):
+//   - this package holds only the interface, reference shape, redacted value type, and
+//     sentinel errors, **with no implementation** and no registry; provider wiring belongs
+//     to consumers' cmd/daemon construction.
+//   - the single semantic source of truth is docs/provider-slot.md §2 in-repo; changing
+//     interface shape = SDK public surface change, requiring doc sync and review.
 //
-// 引用模型:调用方只持 `secret://<scheme>/<path>` 引用,明文只在解析
-// 瞬间存在于 L0 调用栈。用户态(KWallet)与服务态(LoadCredential/credstore)
-// 共用同一 Ref 词汇表,不互相复制实现。
+// Reference model: callers hold only `secret://<scheme>/<path>` references, and plaintext
+// exists on the L0 call stack only at resolution time. User-mode (KWallet) and service-mode
+// (LoadCredential/credstore) share the same Ref vocabulary without copying each other's implementation.
 //
-// 框架级硬约束(不靠实现者自律):Secret 的 String/GoString 恒脱敏、
-// MarshalJSON 直接报错——明文在类型层就进不了审计行、日志行与任何
-// JSON 序列化路径;错误字符串不得内嵌值内容(contract 义务,评审门)。
+// Framework-level hard constraints (not left to implementer discipline): Secret's
+// String/GoString always redact and MarshalJSON errors outright — plaintext cannot reach
+// audit lines, log lines, or any JSON serialization path at the type level; error strings
+// must not embed value contents (contract obligation, review gate).
 package secretprovider
 
 import (
@@ -25,31 +27,33 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/slot"
 )
 
-// 哨兵错误:实现包装底层细节必须用 %w 保留哨兵,消费者以 errors.Is 判别。
-// ErrNotFound 的设计义务:与"存在但无权访问"不可区分(防探测枚举)。
+// Sentinel errors: implementations wrapping underlying details must preserve sentinels
+// with %w so consumers can test with errors.Is. ErrNotFound's design obligation: it is
+// indistinguishable from "exists but access denied" (prevents enumeration probing).
 var (
-	// ErrRefInvalid 表示引用未通过 Ref 形状门。
+	// ErrRefInvalid means the reference failed the Ref shape gate.
 	ErrRefInvalid = errors.New("secretprovider: 引用形状非法")
-	// ErrSchemeMismatch 表示 provider 收到非本 scheme 的引用(拒读拒写)。
+	// ErrSchemeMismatch means the provider received a reference for another scheme (read and write both refused).
 	ErrSchemeMismatch = errors.New("secretprovider: 引用 scheme 与本 provider 不符")
-	// ErrNotFound 表示引用不存在(或不向调用方暴露其存在)。
+	// ErrNotFound means the reference does not exist (or its existence is not exposed to the caller).
 	ErrNotFound = errors.New("secretprovider: 引用不存在")
-	// ErrLocked 表示后端锁定/未解锁(如 KWallet collection 未解锁)。
+	// ErrLocked means the backend is locked/not unlocked (e.g. a KWallet collection is locked).
 	ErrLocked = errors.New("secretprovider: 后端未解锁")
-	// ErrUnavailable 表示后端不可达;与 blueprint 渲染侧
-	// ErrSecretSourceUnavailable 同一姿势:解析失败 ≠ 返回空串。
+	// ErrUnavailable means the backend is unreachable; same stance as blueprint's
+	// ErrSecretSourceUnavailable: resolution failure ≠ returning an empty string.
 	ErrUnavailable = errors.New("secretprovider: 后端不可用")
 )
 
-// refPattern 锁定引用形状:`secret://<scheme>/<path>`。
-// scheme 为小写字母开头的 [a-z0-9_-]*;path 非空、不含空字节与空白
-// (空白会撕裂日志行,空字节是路径注入原料,一律在形状门外拒掉)。
+// refPattern pins the reference shape: `secret://<scheme>/<path>`. scheme starts with a
+// lowercase letter and continues [a-z0-9_-]*; path is non-empty and contains no null bytes
+// or whitespace (whitespace tears log lines, null bytes are path-injection material; both
+// rejected at the shape gate).
 var refPattern = regexp.MustCompile(`^secret://[a-z][a-z0-9_-]*/[^\x00\s]+$`)
 
-// Ref 是指向凭据的不透明引用——调用方持有的只有它,永远不是明文。
+// Ref is an opaque reference to a credential — callers hold only it, never plaintext.
 type Ref string
 
-// Validate 执行形状门。通过仅代表语法合法,不代表引用存在或可解引用。
+// Validate enforces the shape gate. Passing only means syntactically valid, not that the reference exists or resolves.
 func (r Ref) Validate() error {
 	if !refPattern.MatchString(string(r)) {
 		return fmt.Errorf("%w: %q", ErrRefInvalid, r)
@@ -57,8 +61,8 @@ func (r Ref) Validate() error {
 	return nil
 }
 
-// Scheme 返回引用的 provider 段(`secret://<scheme>/...`);仅对
-// 通过 Validate 的引用有定义。
+// Scheme returns the reference's provider segment (`secret://<scheme>/...`); defined only
+// for references that passed Validate.
 func (r Ref) Scheme() string {
 	body := string(r)[len("secret://"):]
 	for i := 0; i < len(body); i++ {
@@ -69,47 +73,47 @@ func (r Ref) Scheme() string {
 	return body
 }
 
-// Secret 是明文凭据值类型。全部序列化面被钉死为脱敏:
-// String/GoString 恒返回占位,MarshalJSON 直接报错(框架级红线)。
+// Secret is the plaintext credential value type. Every serialization surface is pinned to
+// redact: String/GoString always return a placeholder and MarshalJSON errors (framework-level redline).
 type Secret []byte
 
-// String 恒脱敏(Secret 永不因 %v/%s 泄露进日志)。
+// String always redacts (Secret never leaks into logs via %v/%s).
 func (s Secret) String() string { return "<redacted>" }
 
-// GoString 恒脱敏(%#v 同样封堵)。
+// GoString always redacts (%#v is blocked too).
 func (s Secret) GoString() string { return `secretprovider.Secret("<redacted>")` }
 
-// MarshalJSON 拒绝序列化:明文不得出现在任何 JSON 输出
-// (审计行、工具回包、快照)。需要落盘/回包的是 Ref,不是 Secret。
+// MarshalJSON refuses serialization: plaintext must never appear in JSON output (audit
+// lines, tool replies, snapshots). What gets persisted or returned is Ref, not Secret.
 func (s Secret) MarshalJSON() ([]byte, error) {
 	return nil, errors.New("secretprovider: 拒绝序列化明文凭据(序列化对象应为 Ref)")
 }
 
-// Zeroize 就地清零;Get 的用毕义务(调用方应尽量短命持有)。
+// Zeroize clears in place; the after-use obligation of Get (callers should hold it as briefly as possible).
 func (s Secret) Zeroize() {
 	for i := range s {
 		s[i] = 0
 	}
 }
 
-// Provider 是 SecretProvider slot 的稳定 contract,方法与 secret 工具面
-// 一一对应(collections/list/get/set/delete)。实现者义务:
-//   - 错误必须经 %w 携带本包哨兵,且不得内嵌值内容;
-//   - 对非本 Scheme 的 Ref 一律 ErrSchemeMismatch(读写皆拒);
-//   - 审计日志(action 侧)只允许记录 Ref,绝不记录 Secret。
+// Provider is the stable SecretProvider slot contract; its methods map one-to-one to the
+// secret tool surface (collections/list/get/set/delete). Implementer obligations:
+//   - errors must carry this package's sentinels via %w and must not embed value contents;
+//   - a Ref for another Scheme must always return ErrSchemeMismatch (both read and write);
+//   - audit logs (action side) may record only Ref, never Secret.
 type Provider interface {
-	// Scheme 返回本 provider 认领的引用段(如 "kwallet"、"credstore")。
+	// Scheme returns the reference segment this provider claims (e.g. "kwallet", "credstore").
 	Scheme() string
-	// Swappability 声明替换上限;平台承诺永不超过它(见 slot.Level)。
+	// Swappability declares the replacement ceiling; the platform promises never to exceed it (see slot.Level).
 	Swappability() slot.Level
-	// Collections 列出可寻址容器(secrets_collections)。
+	// Collections lists addressable containers (secrets_collections).
 	Collections(ctx context.Context) ([]string, error)
-	// List 按容器 + 前缀列出引用(secrets_list)。
+	// List lists references by container + prefix (secrets_list).
 	List(ctx context.Context, collection, prefix string) ([]Ref, error)
-	// Get 解析引用为明文(secrets_get;明文仅在 L0 调用栈)。
+	// Get resolves a reference to plaintext (secrets_get; plaintext lives only on the L0 call stack).
 	Get(ctx context.Context, ref Ref) (Secret, error)
-	// Set 写入凭据(secrets_set;确认令牌归工具面,不在此层)。
+	// Set writes a credential (secrets_set; confirmation tokens belong to the tool surface, not this layer).
 	Set(ctx context.Context, ref Ref, value Secret) error
-	// Delete 删除凭据(secrets_delete)。
+	// Delete deletes a credential (secrets_delete).
 	Delete(ctx context.Context, ref Ref) error
 }

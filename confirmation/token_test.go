@@ -6,24 +6,24 @@ import (
 	"time"
 )
 
-// TestToken_SingleUse 是守门测试:
-// 确认令牌单次有效——Verify 成功一次即消费,第二次必须失败。
-// 该契约是 framework "step 间依赖"扩展的早期落地。
+// TestToken_SingleUse is a gate test: confirmation tokens are single-use — a successful
+// Verify consumes it and the second call must fail.
+// This contract was the early landing of the framework's "inter-step dependency" extension.
 func TestToken_SingleUse(t *testing.T) {
 	tok := GenerateConfirmToken("plan-1")
 
-	// 第一次 Verify:配对且未消费 → 成功。
+	// First Verify: paired and unconsumed → success.
 	if err := VerifyConfirmToken("plan-1", tok); err != nil {
 		t.Fatalf("第一次 Verify 返回错误,期望成功: %v", err)
 	}
-	// 第二次 Verify:已消费 → 必须失败。
+	// Second Verify: already consumed → must fail.
 	if err := VerifyConfirmToken("plan-1", tok); err == nil {
 		t.Fatal("第二次 Verify 返回 nil 错误,期望令牌已消费而失败")
 	}
 }
 
-// TestToken_SubjectMismatch 是守门测试:
-// subject 与令牌携带的 SubjectID 不匹配必须失败(配对校验)。
+// TestToken_SubjectMismatch is a gate test: a mismatched subject and the token's
+// SubjectID must fail (pairing check).
 func TestToken_SubjectMismatch(t *testing.T) {
 	tok := GenerateConfirmToken("plan-1")
 
@@ -32,10 +32,10 @@ func TestToken_SubjectMismatch(t *testing.T) {
 	}
 }
 
-// TestToken_CrossSubject 是新增的跨 subject 互不可信测试:
-// 不同 subject 签发的 token 必须严格不能跨域消费(plan-1 token 用 plan-2
-// 校验、apply-1 token 用 remove-1 校验等所有"看起来形似实则不同"的误用
-// 必须被拒)。
+// TestToken_CrossSubject is the added cross-subject mutual-trust test: tokens issued
+// for a different subject must never be consumed cross-domain (plan-1 token verified as
+// plan-2, apply-1 token verified as remove-1, all "similar-looking but different"
+// misuse must be rejected).
 func TestToken_CrossSubject(t *testing.T) {
 	cases := []struct{ name, got string }{
 		{"plan", "plan-other"},
@@ -51,10 +51,10 @@ func TestToken_CrossSubject(t *testing.T) {
 	}
 }
 
-// TestToken_Expired 验证过期令牌即使未消费也不可用。
+// TestToken_Expired verifies an expired token is unusable even when unconsumed.
 func TestToken_Expired(t *testing.T) {
 	tok := GenerateConfirmToken("plan-1")
-	// 把过期时间改成过去(已过期),未消费状态。
+	// Set the expiry time to the past (expired) while unconsumed.
 	tok.Expires = time.Now().Add(-time.Minute).UnixMilli()
 
 	if err := VerifyConfirmToken("plan-1", tok); err == nil {
@@ -62,7 +62,7 @@ func TestToken_Expired(t *testing.T) {
 	}
 }
 
-// TestToken_Empty 验证空令牌被拒绝。
+// TestToken_Empty verifies an empty token is rejected.
 func TestToken_Empty(t *testing.T) {
 	tok := ConfirmToken{Token: "", SubjectID: "plan-1", Expires: time.Now().Add(time.Hour).UnixMilli()}
 	if err := VerifyConfirmToken("plan-1", tok); err == nil {
@@ -70,9 +70,9 @@ func TestToken_Empty(t *testing.T) {
 	}
 }
 
-// TestToken_UnissuedRejected 是守门测试:
-// 未经 GenerateConfirmToken 签发的令牌(凭空伪造的串,含 Expires==0
-// "永不过期"形态)必须被拒——校验只认签发登记表,不采信自报字段。
+// TestToken_UnissuedRejected is a gate test: tokens not issued by GenerateConfirmToken
+// (a fabricated string, including Expires==0 "never expires" shapes) must be rejected —
+// verification trusts only the issuance registry, not self-reported fields.
 func TestToken_UnissuedRejected(t *testing.T) {
 	forged := ConfirmToken{Token: "deadbeef", SubjectID: "x", Expires: 0}
 	if err := VerifyConfirmToken("x", forged); err == nil {
@@ -80,9 +80,10 @@ func TestToken_UnissuedRejected(t *testing.T) {
 	}
 }
 
-// TestToken_SelfReportedCannotExtend 验证自报 Expires 不能放宽有效期:
-// 签发记录内(未过期)的令牌,自报一个已过去的 Expires 必须判过期被拒;
-// 自报 0 则回落到签发记录的过期时刻,不存在"不设过期"特权。
+// TestToken_SelfReportedCannotExtend verifies self-reported Expires cannot widen validity:
+// for an unexpired issuance record, a self-reported past Expires must be judged expired
+// and rejected; a self-reported 0 falls back to the issuance record expiry, with no
+// "no expiry" privilege.
 func TestToken_SelfReportedCannotExtend(t *testing.T) {
 	tok := GenerateConfirmToken("plan-zero")
 
@@ -93,30 +94,30 @@ func TestToken_SelfReportedCannotExtend(t *testing.T) {
 	}
 
 	zero := tok
-	zero.Expires = 0 // 自报 0 不是永不过期,也不是豁免:按签发记录判定。
+	zero.Expires = 0 // self-reported 0 is neither never-expiring nor an exemption: judged by the issuance record.
 	if err := VerifyConfirmToken("plan-zero", zero); err != nil {
 		t.Fatalf("签发记录未过期的令牌应通过(自报 0 回落记录值): %v", err)
 	}
 }
 
-// TestToken_ErrorPrefix 确认所有错误消息以 "confirmation: " 为前缀
-// (而非 "blueprint: "),便于上游日志聚合与契约缝判定。
+// TestToken_ErrorPrefix verifies all error messages use the "confirmation: " prefix
+// (not "blueprint: "), for upstream log aggregation and contract-seam checks.
 func TestToken_ErrorPrefix(t *testing.T) {
 	const prefix = "confirmation: "
 
-	// 空 token。
+	// Empty token.
 	if err := VerifyConfirmToken("x", ConfirmToken{Token: ""}); err == nil ||
 		!strings.HasPrefix(err.Error(), prefix) {
 		t.Errorf("空 token 错误前缀应为 %q,实得: %v", prefix, err)
 	}
 
-	// 未签发 token。
+	// Unissued token.
 	if err := VerifyConfirmToken("x", ConfirmToken{Token: "deadbeef", SubjectID: "x"}); err == nil ||
 		!strings.HasPrefix(err.Error(), prefix) {
 		t.Errorf("未签发 token 错误前缀应为 %q,实得: %v", prefix, err)
 	}
 
-	// 过期 token。
+	// Expired token.
 	expired := GenerateConfirmToken("exp")
 	expired.Expires = time.Now().Add(-time.Minute).UnixMilli()
 	if err := VerifyConfirmToken("exp", expired); err == nil ||
@@ -124,7 +125,7 @@ func TestToken_ErrorPrefix(t *testing.T) {
 		t.Errorf("过期 token 错误前缀应为 %q,实得: %v", prefix, err)
 	}
 
-	// subject 不匹配。
+	// Subject mismatch.
 	wrong := GenerateConfirmToken("alpha")
 	if err := VerifyConfirmToken("beta", wrong); err == nil ||
 		!strings.HasPrefix(err.Error(), prefix) {

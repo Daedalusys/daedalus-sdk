@@ -1,5 +1,5 @@
-// sysinfo 行为测试:文件读取根目录重定向到 testdata、命令执行与磁盘用量
-// 全部注入,在无 rpm/dnf/ip 的开发机上做确定性断言。
+// sysinfo behavior tests: file-read root redirected to testdata, command execution and
+// disk usage fully injected, for deterministic assertions without rpm/dnf/ip on dev machines.
 package sysinfo
 
 import (
@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-// testRoot 返回 testdata 下指定根目录的绝对路径(如 "root"、"emptyroot")。
+// testRoot returns the absolute path of the named root under testdata (e.g. "root", "emptyroot").
 func testRoot(t *testing.T, name string) string {
 	t.Helper()
 	_, thisFile, _, ok := runtime.Caller(0)
@@ -24,7 +24,7 @@ func testRoot(t *testing.T, name string) string {
 	return p
 }
 
-// fakeExec 记录调用并按脚本返回(耗尽后重复最后一步)。
+// fakeExec records calls and returns scripted results (repeats the last step after exhaustion).
 type fakeExec struct {
 	calls [][]string
 	steps []fakeStep
@@ -61,23 +61,23 @@ func TestOSRelease_ParsesQuotesCommentsAndSkipsMalformed(t *testing.T) {
 
 	wants := map[string]string{
 		"NAME":           "Daedalus OS",
-		"VERSION":        "0.1.0 (beta)", // 双引号去除
-		"ID":             "daedalus",     // 无引号原样
+		"VERSION":        "0.1.0 (beta)", // double quotes stripped
+		"ID":             "daedalus",     // unquoted left as-is
 		"ID_LIKE":        "almalinux fedora",
 		"VERSION_ID":     "42",
-		"BUILD_ID":       "single-quoted", // 单引号去除
+		"BUILD_ID":       "single-quoted", // single quotes stripped
 		"PRETTY_NAME":    "Daedalus OS 0.1.0",
 		"NOQUOTE":        "simple",
 		"EMPTY":          "",
-		"DANGLING_QUOTE": "",     // 落单引号 py v[1:-1] 切空(怪癖逐字复刻)
-		"ANSI_COLOR":     "0;35", // 含 ';' 的未引号值不属本工具职责
+		"DANGLING_QUOTE": "",     // dangling single quote: Python v[1:-1] slices to empty (quirk replicated verbatim)
+		"ANSI_COLOR":     "0;35", // unquoted value with ';' is not this tool's responsibility
 	}
 	for k, want := range wants {
 		if got[k] != want {
 			t.Errorf("%s = %q, want %q", k, got[k], want)
 		}
 	}
-	// 注释行与无 '=' 行必须被跳过。
+	// Comment lines and lines without '=' must be skipped.
 	if _, ok := got["#"]; ok {
 		t.Error("注释行未被跳过")
 	}
@@ -94,7 +94,7 @@ func TestOSRelease_ParsesQuotesCommentsAndSkipsMalformed(t *testing.T) {
 func TestOSRelease_NoTargetReturnsErrorKey(t *testing.T) {
 	svc := NewService(nil, testRoot(t, "emptyroot"), nil)
 	got := svc.OSRelease()
-	// 错误串与 py 版逐字一致。
+	// Error string matches Python verbatim.
 	if want := "Neither /etc/os-release nor /usr/lib/os-release found"; got["error"] != want {
 		t.Errorf("error = %v, want %q", got["error"], want)
 	}
@@ -113,7 +113,7 @@ func TestOSRelease_FallsBackToUsrLib(t *testing.T) {
 	}
 }
 
-// mkdirUsrLibRelease 在给定根下只造 /usr/lib/os-release(无 /etc 版本)。
+// mkdirUsrLibRelease creates only /usr/lib/os-release under the given root (no /etc version).
 func mkdirUsrLibRelease(t *testing.T, root string) {
 	t.Helper()
 	dir := filepath.Join(root, "usr", "lib")
@@ -137,7 +137,7 @@ func TestHardwareInfo_CpuMemoryDiskFromInjectedFixtures(t *testing.T) {
 			t.Errorf("磁盘统计路径 = %q, want %q", path, "/")
 		}
 		return DiskUsage{
-			Total: 100 * 1024 * 1024 * 1024, // 恰好 100 GiB
+			Total: 100 * 1024 * 1024 * 1024, // exactly 100 GiB
 			Used:  31.25 * 1024 * 1024 * 1024,
 			Free:  68.75 * 1024 * 1024 * 1024,
 		}, nil
@@ -149,7 +149,7 @@ func TestHardwareInfo_CpuMemoryDiskFromInjectedFixtures(t *testing.T) {
 	if !ok {
 		t.Fatalf("cpu 结构异常: %T", got["cpu"])
 	}
-	// 首个 model name 生效、"processor" 行计数(testdata 有 3 个 processor)。
+	// First model name wins; "processor" lines count cores (testdata has 3 processors).
 	if cpu["model"] != "Fake Test CPU @ 3.50GHz" || cpu["cores"] != 3 {
 		t.Errorf("cpu = %v, want model=Fake Test CPU @ 3.50GHz cores=3", cpu)
 	}
@@ -158,7 +158,7 @@ func TestHardwareInfo_CpuMemoryDiskFromInjectedFixtures(t *testing.T) {
 	if !ok {
 		t.Fatalf("memory 结构异常: %T", got["memory"])
 	}
-	// 白名单五键,Buffers/SwapCached/Dirty/HugePages_Total 必须被过滤。
+	// Five-key allowlist; Buffers/SwapCached/Dirty/HugePages_Total must be filtered out.
 	wantKeys := []string{"MemAvailable", "MemFree", "MemTotal", "SwapFree", "SwapTotal"}
 	keys := make([]string, 0, len(mem))
 	for k := range mem {
@@ -190,7 +190,7 @@ func TestHardwareInfo_MissingProcFilesYieldErrorKeys(t *testing.T) {
 	got := svc.HardwareInfo()
 	cpu := got["cpu"].(map[string]any)
 	mem := got["memory"].(map[string]any)
-	// 错误文案与 py 版逐字一致。
+	// Error text matches Python verbatim.
 	if cpu["error"] != "/proc/cpuinfo not available" {
 		t.Errorf("cpu.error = %v", cpu["error"])
 	}
@@ -200,7 +200,7 @@ func TestHardwareInfo_MissingProcFilesYieldErrorKeys(t *testing.T) {
 }
 
 func TestHardwareInfo_DiskErrorIsolated(t *testing.T) {
-	// 磁盘失败只污染 disk 子字典,cpu/memory 照常(对齐 py 的局部 except)。
+	// Disk failure only taints the disk sub-dict; cpu/memory proceed as usual (matches Python's local except).
 	svc := NewService(nil, testRoot(t, "root"), func(string) (DiskUsage, error) {
 		return DiskUsage{}, errors.New("statfs /: no such file or directory")
 	})
@@ -216,12 +216,12 @@ func TestHardwareInfo_DiskErrorIsolated(t *testing.T) {
 }
 
 func TestRound2_BankerSemantics(t *testing.T) {
-	// 与 CPython round(x, 2) 逐点对照(含二进制误差怪癖)。
+	// Compare point by point with CPython round(x, 2) (including binary-error quirks).
 	cases := []struct{ in, want float64 }{
-		{2.675, 2.67}, // double 实为 2.67499... → 向下
-		{2.125, 2.12}, // 恰好 .5 → 偶数
-		{2.135, 2.13}, // double 真值为 2.134999999...978 → 向下(CPython 实测 2.13)
-		{0.125, 0.12}, // .5 且下位偶
+		{2.675, 2.67}, // double is really 2.67499... → rounds down
+		{2.125, 2.12}, // exactly .5 → even
+		{2.135, 2.13}, // double is 2.134999999...978 → down (CPython measured 2.13)
+		{0.125, 0.12}, // .5 with even lower digit
 		{0.135, 0.14},
 		{100.0, 100.0},
 		{31.25499999, 31.25},
@@ -233,7 +233,7 @@ func TestRound2_BankerSemantics(t *testing.T) {
 	}
 }
 
-// okDisk 返回一个恒定用量注入(空盘三零即全零)。
+// okDisk returns a constant usage injection (zero disk means all zeros).
 func okDisk(total, used, free int64) DiskUsageFunc {
 	return func(string) (DiskUsage, error) {
 		return DiskUsage{Total: total, Used: used, Free: free}, nil
@@ -256,7 +256,7 @@ func TestNetworkStatus_JsonLevelHit(t *testing.T) {
 	if m := list[0].(map[string]any); m["ifname"] != "lo" {
 		t.Errorf("interfaces[0] = %v", m)
 	}
-	fe.wantCommands(t, []string{"ip", "-j", "addr", "show"}) // 命中即止,无第 2/3 级
+	fe.wantCommands(t, []string{"ip", "-j", "addr", "show"}) // hit stops the fallback; no level 2/3
 }
 
 func TestNetworkStatus_JsonDecodeFailFallsToRawText(t *testing.T) {
@@ -279,19 +279,19 @@ func TestNetworkStatus_JsonDecodeFailFallsToRawText(t *testing.T) {
 }
 
 func TestNetworkStatus_SpawnErrorFallsThroughAllLevels(t *testing.T) {
-	// 一级"命令不存在"异常(except pass)→ 二级同样异常 → 三级 /proc/net/dev。
+	// Level-1 "command not found" exception (except pass) → level 2 also fails → level 3 /proc/net/dev.
 	fe := &fakeExec{steps: []fakeStep{{err: errors.New(`exec: "ip": executable file not found in $PATH`)}}}
 	svc := NewService(fe.run, testRoot(t, "root"), nil)
 	got := svc.NetworkStatus(context.Background())
 	if _, ok := got["error"]; ok {
 		t.Fatalf("应回退到 /proc/net/dev 而非报错: %v", got)
 	}
-	// 三级回退都发生:两次 ip 调用后落到 testdata 样本。
+	// All three fallback levels occur: two ip calls then lands on the testdata sample.
 	fe.wantCommands(t,
 		[]string{"ip", "-j", "addr", "show"},
 		[]string{"ip", "addr", "show"},
 	)
-	// 列位:rx=stats[0], tx=stats[8];veth-short 列数不足 tx 兜底 0。
+	// Column positions: rx=stats[0], tx=stats[8]; veth-short has fewer columns so tx defaults to 0.
 	ifaces := got["interfaces"].(map[string]any)
 	lo := ifaces["lo"].(map[string]any)
 	if lo["rx_bytes"] != int64(11111) || lo["tx_bytes"] != int64(22222) {
@@ -323,7 +323,7 @@ func TestNetworkStatus_AllLevelsFailYieldsSentinelError(t *testing.T) {
 	fe := &fakeExec{steps: []fakeStep{{code: 127, stderr: "command not found"}}}
 	svc := NewService(fe.run, testRoot(t, "emptyroot"), nil)
 	got := svc.NetworkStatus(context.Background())
-	// 兜底错误串与 py 版逐字一致。
+	// Fallback error string matches Python verbatim.
 	if want := "Unable to determine network status"; got["error"] != want {
 		t.Errorf("error = %v, want %q", got["error"], want)
 	}
@@ -341,7 +341,7 @@ func TestNetworkStatus_BadIntInNetDevYieldsPrefixedError(t *testing.T) {
 	fe := &fakeExec{steps: []fakeStep{{err: execNotFound}}}
 	svc := NewService(fe.run, root, nil)
 	got := svc.NetworkStatus(context.Background())
-	// —— f"Failed reading /proc/net/dev: {e}" 的 Go 等价外壳。
+	// Go equivalent wrapper of f"Failed reading /proc/net/dev: {e}".
 	msg, _ := got["error"].(string)
 	if !strings.HasPrefix(msg, "Failed reading /proc/net/dev: ") {
 		t.Errorf("坏整数 error = %q, want 前缀 %q", msg, "Failed reading /proc/net/dev: ")

@@ -9,8 +9,9 @@ import (
 	"time"
 )
 
-// 这两个金样是线上形状的参照:键名与 core / plugins 已发的记录逐字相同,
-// 改键名等于让历史待办与批准全部读不出来。
+// These two golden samples are the wire-shape reference: key names match records already
+// shipped by core / plugins verbatim; renaming keys would make all historical pending
+// items and approvals unreadable.
 const validPendingJSON = `{
 	"id": "p-517e2253edd4d4a9",
 	"kind": "service",
@@ -32,8 +33,8 @@ const validApprovalJSON = `{
 	"approved_at": "2026-11-22T10:05:00Z"
 }`
 
-// mutateJSON 在合法金样上做一处改动,保持其余字段合法 ——
-// 每个用例只让一条规则失效,失败原因才唯一。
+// mutateJSON applies one change to a valid golden sample while keeping the other fields
+// valid — each case invalidates exactly one rule, so the failure reason is unique.
 func mutateJSON(t *testing.T, base string, mutate func(map[string]any)) string {
 	t.Helper()
 	var m map[string]any
@@ -67,13 +68,14 @@ func TestParsePending_AcceptsValid(t *testing.T) {
 	assertPendingEqual(t, want, *p)
 }
 
-// 严格解析是收紧密不透风的门:待办目录任何本地用户可写,放过一条就等于
-// 给伪造留一条缝。每条规则一个用例,删掉任何一条都会让对应的缝重新打开。
+// Strict parsing is a tight gate: the pending directory is writable by any local user,
+// so letting one case through opens a forgery seam. One case per rule; deleting any
+// case reopens its seam.
 func TestParsePending_Strict(t *testing.T) {
 	cases := []struct {
 		name   string
 		mutate func(map[string]any)
-		raw    string // 非空时直接用,用于结构性坏 JSON
+		raw    string // non-empty uses it directly, for structurally bad JSON
 	}{
 		{"未知字段", func(m map[string]any) { m["executor_uid"] = 1000 }, ""},
 		{"JSON 之后有残余内容", nil, validPendingJSON + ` {}`},
@@ -137,8 +139,9 @@ func TestParseApproval_AcceptsValid(t *testing.T) {
 	assertApprovalEqual(t, want, *a)
 }
 
-// root 自己是请求者(uid 0)必须与「字段缺失」区分开:
-// 用 0 兼任「未指定」会让「批给 root」和「没写是谁」长得一样,而两者判定相反。
+// Root as requester (uid 0) must be distinguished from "field missing": using 0 for
+// "unspecified" would make "approved for root" and "no requester written" look alike
+// while their decisions are opposite.
 func TestParseApproval_RootRequesterIsNotMissing(t *testing.T) {
 	raw := mutateJSON(t, validApprovalJSON, func(m map[string]any) {
 		m["requested_by_uid"] = 0
@@ -174,7 +177,7 @@ func TestParseApproval_Strict(t *testing.T) {
 			m["argv_sha256"] = "013995b36a7a6e5a76e5c9f28a81bd0d25ee4409664d349d3af44a339e4c710g"
 		}, ""},
 		{"id 形状非法", func(m map[string]any) { m["id"] = "../p-517e2253edd4d4a9" }, ""},
-		// 缺失 ≠ root:这两个用例覆盖「半填的归属」——只删 uid 与两个都删。
+		// missing ≠ root: these two cases cover "half-filled ownership" — delete only uid, or delete both.
 		{"requested_by 有值而 requested_by_uid 缺失", func(m map[string]any) {
 			delete(m, "requested_by_uid")
 		}, ""},
@@ -198,8 +201,8 @@ func TestParseApproval_Strict(t *testing.T) {
 	}
 }
 
-// 往返:线上是 RFC3339 字符串,进程内是 time.Time;输出恒 UTC,
-// 所以同一时刻用不同时区构造也应读回同一个瞬间。
+// Round trip: on the wire RFC3339 strings, in-process time.Time; output is always UTC,
+// so the same instant constructed with different timezones must read back the same instant.
 func TestRoundTrip_Pending(t *testing.T) {
 	orig := Pending{
 		ID:           "p-517e2253edd4d4a9",
@@ -254,7 +257,7 @@ func TestRoundTrip_Approval(t *testing.T) {
 	assertApprovalEqual(t, orig, *got)
 }
 
-// 键名是跨仓契约:两个仓的读侧都按这些名字取值,多一个、少一个都算漂移。
+// Key names are a cross-repo contract: both repos' readers look up these names; one extra or one missing is drift.
 func TestMarshalJSON_KeyNames(t *testing.T) {
 	t.Run("待办九键", func(t *testing.T) {
 		data, err := Pending{}.MarshalJSON()
@@ -279,7 +282,7 @@ func TestMarshalJSON_KeyNames(t *testing.T) {
 		})
 	})
 
-	// requested_by 只作展示,没有值时省略该键;其余键恒在。
+	// requested_by is display only; omit the key when unset, all other keys are always present.
 	t.Run("批准无展示名省略 requested_by", func(t *testing.T) {
 		uid := uint32(0)
 		data, err := Approval{RequestedByUID: &uid}.MarshalJSON()
@@ -318,7 +321,7 @@ func assertPendingEqual(t *testing.T, want, got Pending) {
 	if !reflect.DeepEqual(want.Argv, got.Argv) {
 		t.Errorf("argv = %v, want %v", got.Argv, want.Argv)
 	}
-	// 时间只比较格式化后的 UTC 串:同一瞬间的时区表示不同不算差异。
+	// Compare times only as formatted UTC strings: different timezone representations of the same instant are not a difference.
 	if formatTime(want.CreatedAt) != formatTime(got.CreatedAt) {
 		t.Errorf("created_at = %s, want %s", formatTime(got.CreatedAt), formatTime(want.CreatedAt))
 	}

@@ -1,17 +1,19 @@
-// Package memoryprovider 钉 MemoryProvider slot 的第一批 contract(持久记忆)。
+// Package memoryprovider pins the first MemoryProvider slot contract (persistent memory).
 //
-// 职责边界(契约缝·零运行时,同 secretprovider 姿势):
-//   - 只有接口、条目形状、scope 枚举与哨兵错误,没有任何实现/注册表;
-//     provider 接线归消费方 cmd/daemon 构造期。
-//   - 语义单一事实源见仓内 docs/provider-slot.md §3。
+// Responsibility boundary (contract seam, zero runtime, same stance as secretprovider):
+//   - only interfaces, entry shape, scope enum, and sentinel errors; no implementation
+//     or registry; provider wiring belongs to consumers' cmd/daemon construction.
+//   - single semantic source of truth is docs/provider-slot.md §3 in-repo.
 //
-// 与 state.jsonl 的分工:state 是**观测缓存**(系统真实发生的事,追加式),
-// memory 是**声明性知识**(偏好/事实/决策,可改可删),二者语义正交,
-// 本包不迁 state 消费者。
+// Division of labor with state.jsonl: state is an **observation cache** (what actually
+// happened on the system, append-only); memory is **declarative knowledge**
+// (preferences/facts/decisions, mutable and deletable) — the two are semantically
+// orthogonal, and this package does not migrate state consumers.
 //
-// 跨 slot 铁律:记忆值里不得存 secret 明文,只允许 `secret://` 引用
-// 写侧替换/读侧解析归装配层,本包以 json.RawMessage 承载值,
-// 不承诺也无法在类型层强制——文档化 + 评审门。
+// Cross-slot iron rule: memory values must never store plaintext secrets; only
+// `secret://` references. Write-side substitution / read-side resolution belongs to
+// the assembly layer; this package carries values as json.RawMessage and neither
+// promises nor can it enforce this at the type level — documented + review gate.
 package memoryprovider
 
 import (
@@ -23,19 +25,19 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/slot"
 )
 
-// 哨兵错误:实现包装底层细节必须用 %w 保留哨兵,消费者以 errors.Is 判别。
+// Sentinel errors: implementations wrapping underlying details must preserve sentinels with %w so consumers can test with errors.Is.
 var (
-	// ErrKeyNotFound 表示键不存在或已过期(过期即当作不存在,不做墓碑)。
+	// ErrKeyNotFound means the key is absent or expired (expired counts as absent, no tombstone).
 	ErrKeyNotFound = errors.New("memoryprovider: 记忆键不存在")
-	// ErrScopeDenied 表示调用方对该 scope 无治理许可
-	// (policy `[memory]` 段的裁决由消费侧翻译成此哨兵)。
+	// ErrScopeDenied means the caller has no governance permission for this scope
+	// (consumer translates the policy `[memory]` section verdict into this sentinel).
 	ErrScopeDenied = errors.New("memoryprovider: scope 越权")
-	// ErrSearchUnavailable 表示语义检索未启用——这不是空结果,
-	// 消费者必须把它与"搜到了但没命中"区分开。
+	// ErrSearchUnavailable means semantic search is not enabled — not an empty result;
+	// consumers must distinguish it from "searched and found nothing".
 	ErrSearchUnavailable = errors.New("memoryprovider: 检索后端不可用")
 )
 
-// Scope 是记忆的治理域,封闭枚举(scope=user|system)。
+// Scope is the governance domain of memory, a closed enum (scope=user|system).
 type Scope string
 
 const (
@@ -43,7 +45,7 @@ const (
 	ScopeSystem Scope = "system"
 )
 
-// Valid 判定 scope 是否在全集内。
+// Valid reports whether scope is in the universe.
 func (s Scope) Valid() bool {
 	switch s {
 	case ScopeUser, ScopeSystem:
@@ -53,9 +55,9 @@ func (s Scope) Valid() bool {
 	}
 }
 
-// Entry 是一条记忆。Value 用 json.RawMessage 承载结构化值(避免自由
-// 文本夹带);TTL=0 表示永久,过期条目读到即 ErrKeyNotFound,清理由
-// provider 执行。
+// Entry is one memory item. Value carries structured values as json.RawMessage (to avoid
+// free text smuggling); TTL=0 means forever, expired entries read as ErrKeyNotFound, and
+// cleanup is done by the provider.
 type Entry struct {
 	Key   string          `json:"key"`
 	Value json.RawMessage `json:"value"`
@@ -63,22 +65,22 @@ type Entry struct {
 	TTL   time.Duration   `json:"ttl_ns,omitempty"`
 }
 
-// Provider 是 MemoryProvider slot 的稳定 contract,方法与记忆工具面
-// 对应(get/set/delete/list/search)。实现者义务:
-//   - Key 非空且不含空白(扁平命名空间,形状由 provider 统一收口);
-//   - Search 未启用必须回 ErrSearchUnavailable,禁止静默返回空集;
-//   - 值中不得内嵌 secret 明文(跨 slot 铁律,见包注释)。
+// Provider is the stable MemoryProvider slot contract; its methods map to the memory
+// tool surface (get/set/delete/list/search). Implementer obligations:
+//   - Key is non-empty and contains no whitespace (flat namespace, shape unified by provider);
+//   - disabled Search must return ErrSearchUnavailable, never silently return an empty set;
+//   - values must not embed plaintext secrets (cross-slot iron rule, see package doc).
 type Provider interface {
-	// Swappability 声明替换上限;builtin 文件后端钉 L1,L3 单独裁决。
+	// Swappability declares the replacement ceiling; the builtin file backend pins L1, L3 is decided separately.
 	Swappability() slot.Level
-	// Get 按 scope+key 取一条(memory_get)。
+	// Get retrieves one item by scope+key (memory_get).
 	Get(ctx context.Context, scope Scope, key string) (Entry, error)
-	// Set 写入一条(memory_set;confirm_token 归工具面,不在此层)。
+	// Set writes one item (memory_set; confirm_token belongs to the tool surface, not this layer).
 	Set(ctx context.Context, e Entry) error
-	// Delete 删除一条(memory_delete)。
+	// Delete deletes one item (memory_delete).
 	Delete(ctx context.Context, scope Scope, key string) error
-	// List 按 scope + 前缀列键(memory_list;只回键,不回值)。
+	// List lists keys by scope + prefix (memory_list; keys only, no values).
 	List(ctx context.Context, scope Scope, prefix string) ([]string, error)
-	// Search 语义检索(memory_search;嵌入未启用 → ErrSearchUnavailable)。
+	// Search semantic search (memory_search; embeddings disabled → ErrSearchUnavailable).
 	Search(ctx context.Context, query string, limit int) ([]Entry, error)
 }

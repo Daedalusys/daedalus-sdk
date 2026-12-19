@@ -1,8 +1,8 @@
 package jsonl_test
 
-// jsonl_test.go —— 钉 JSONL 文件后端的行为面:往返、TTL 过期即不存在、
-// 墓碑删除、列举的前缀与 scope 过滤、检索不可用哨兵、scope 越权与非法键、
-// 跨进程重启后的持久性。
+// jsonl_test.go — pins the JSONL file backend's behavior: round trip, TTL expiry as
+// absence, tombstone delete, list prefix and scope filtering, search-unavailable
+// sentinel, scope denial and invalid keys, persistence across process restarts.
 
 import (
 	"context"
@@ -18,7 +18,7 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/memoryprovider/jsonl"
 )
 
-// clock 是注入的写入时钟:TTL 的计时起点归实现私有,测试要能推进时间。
+// clock is the injected write clock: the TTL timing origin belongs to the implementation, and tests need to advance time.
 type clock struct{ t time.Time }
 
 func (c *clock) Now() time.Time          { return c.t }
@@ -99,7 +99,7 @@ func TestDeleteRemovesAndPersistsTombstone(t *testing.T) {
 	if _, err := p.Get(ctx, memoryprovider.ScopeUser, "k"); !errors.Is(err, memoryprovider.ErrKeyNotFound) {
 		t.Fatalf("删除后应回 ErrKeyNotFound,得到 %v", err)
 	}
-	// 重开一次:删除必须已经落到文件里(墓碑),不能只在内存里生效。
+	// Reopen once: deletion must already be on disk (tombstone), not only in memory.
 	p2, err := jsonl.New(path, jsonl.Options{Now: c.Now})
 	if err != nil {
 		t.Fatalf("重开 New: %v", err)
@@ -218,7 +218,7 @@ func TestEntriesSurviveReopen(t *testing.T) {
 func TestFileIsJSONLines(t *testing.T) {
 	p, _, path := newProvider(t)
 	ctx := context.Background()
-	// 三条里带一条值内嵌换行与引号的:这才能区分「一行一条」与「整个文件一个 JSON」。
+	// One of the three entries has embedded newlines and quotes in its value: that is what distinguishes "one record per line" from "whole file is one JSON".
 	entries := []memoryprovider.Entry{
 		userEntry("k1", `1`, 0),
 		userEntry("k2", `{"text":"a\nb \"q\""}`, 0),
@@ -266,12 +266,12 @@ func firstLine(s string) string {
 	return s
 }
 
-// ---- 修复 pass:损坏尾部容忍 / 压缩 / 空值 / 契约断言 / Close ----
+// ---- Corrupt-tail tolerance / compaction / empty values / contract assertions / Close ----
 
 func TestNewToleratesTruncatedTail(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "m.jsonl")
 	good := `{"key":"a","value":1,"scope":"user","set_at":"2026-11-13T00:00:00Z"}`
-	// 半截写:进程在写完前被杀,尾行没有闭合。
+	// Half write: process killed before the line closed.
 	if err := os.WriteFile(path, []byte(good+"\n"+`{"key":"b","val`), 0o600); err != nil {
 		t.Fatal(err)
 	}

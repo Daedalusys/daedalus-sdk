@@ -1,11 +1,13 @@
-// Package sysinfo 是系统信息只读查询逻辑的 Go 移植,规格源为
-// daedalus/files/system/opt/daedalus/servers/sysinfo_server.py(Python 参考实现)。
-// os_release / hardware_info / network_status 三条查询的解析、回退与错误文案
-// 逐条对齐 py 版(细节见各函数文档)。
+// Package sysinfo is a Go port of the system-information read-only query logic, with
+// its spec source at daedalus/files/system/opt/daedalus/servers/sysinfo_server.py
+// (Python reference). The os_release / hardware_info / network_status query parsing,
+// fallbacks, and error messages match the Python version entry by entry (details in
+// each function's doc).
 //
-// 可测性:外部命令经 ExecRunner 注入;文件读取根目录经 root 字段重定向
-// (生产为 "/");磁盘用量经 DiskUsageFunc 注入,使全部逻辑在无 rpm/dnf/ip
-// 的开发机上可做确定性单测。
+// Testability: external commands injected via ExecRunner; the file-read root is
+// redirectable via the root field (production "/"); disk usage is injected via
+// DiskUsageFunc, so all logic is deterministically unit-testable without rpm/dnf/ip
+// on dev machines.
 package sysinfo
 
 import (
@@ -20,14 +22,15 @@ import (
 	"time"
 )
 
-// execTimeout 是 Go 侧新增的防御性超时(py 版对挂死进程会无限等待):
-// 只影响异常挂死路径,不改变成功路径行为。
+// execTimeout is a defensive timeout added on the Go side (the Python version waits
+// forever on a hung process): affects only hung abnormal paths, never successful behavior.
 const execTimeout = 30 * time.Second
 
-// ExecRunner 是外部命令执行器的注入签名:按 argv 直接执行 name + args
-// (绝不经过 shell 解释,对应 py 的 asyncio.create_subprocess_exec)。
-// err 非 nil 当且仅当进程无法启动/等待(对应 py 中 except 捕获的异常),
-// 此时 code 无意义;进程正常退出(含非零码)时 err 为 nil、code 为退出码。
+// ExecRunner is the injected signature for external command execution: runs name + args
+// directly (never through a shell, matching Python's asyncio.create_subprocess_exec).
+// err is non-nil iff the process cannot start/be waited on (matches exceptions caught
+// in Python); code is meaningless then. On normal exit (including non-zero) err is nil
+// and code is the exit code.
 type ExecRunner func(ctx context.Context, name string, args []string) (stdout, stderr string, code int, err error)
 
 func ExecCommand(ctx context.Context, name string, args []string) (string, string, int, error) {
@@ -39,7 +42,7 @@ func ExecCommand(ctx context.Context, name string, args []string) (string, strin
 	if err == nil {
 		return stdout.String(), stderr.String(), 0, nil
 	}
-	// 非零退出码在 Python 侧不是异常,而是 returncode:归类为正常返回。
+	// Non-zero exit codes are not exceptions on the Python side but returncode: classify as a normal return.
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		return stdout.String(), stderr.String(), exitErr.ExitCode(), nil
@@ -48,12 +51,12 @@ func ExecCommand(ctx context.Context, name string, args []string) (string, strin
 }
 
 type Service struct {
-	exec ExecRunner // 命令执行器(network_status 使用)
-	root string     // 文件读取根目录:生产为 "/",测试重定向到 testdata
+	exec ExecRunner // command runner (used by network_status)
+	root string     // file-read root dir: production "/", tests redirect to testdata
 	disk DiskUsageFunc
 }
 
-// NewService 构造系统信息服务;exec/root/disk 为零值时使用默认实现。
+// NewService constructs the system-info service; zero exec/root/disk values use defaults.
 func NewService(exec ExecRunner, root string, disk DiskUsageFunc) *Service {
 	if exec == nil {
 		exec = ExecCommand
@@ -67,27 +70,27 @@ func NewService(exec ExecRunner, root string, disk DiskUsageFunc) *Service {
 	return &Service{exec: exec, root: root, disk: disk}
 }
 
-// path 把 py 版硬编码的绝对路径拼接到注入的根目录下(仅限只读探测)。
-// filepath.Join 同时完成清理,root="/" 时不会产生双斜杠。
+// path joins a Python-hardcoded absolute path under the injected root (read-only probes only).
+// filepath.Join also cleans, so root="/" yields no double slash.
 func (s *Service) path(p string) string {
 	return filepath.Join(s.root, strings.TrimPrefix(p, "/"))
 }
 
-// pyStrip 复刻 Python str.strip() 的默认空白集(空格/\t/\n/\v/\f/\r),
-// 与 py 版逐字节的裁剪行为一致。
+// pyStrip replicates Python str.strip()'s default whitespace set (space/\t/\n/\v/\f/\r),
+// matching the Python version's byte-identical trimming behavior.
 func pyStrip(s string) string {
 	return strings.Trim(s, " \t\n\v\f\r")
 }
 
-// isRegularFile 对应 py 的 os.path.isfile(跟随符号链接,仅普通文件为真)。
+// isRegularFile matches Python's os.path.isfile (follows symlinks, true only for regular files).
 func isRegularFile(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && info.Mode().IsRegular()
 }
 
-// splitLines 近似 Python 的 readlines()/splitlines() 行切分:
-// 对 os-release、/proc 系列文本按 "\n" 切分并去掉行尾换行,
-// 末行无换行符时不产生伪空行。
+// splitLines approximates Python readlines()/splitlines() line splitting:
+// splits os-release and /proc text by "\n" and strips the trailing newline;
+// a final line without newline does not produce a spurious empty line.
 func splitLines(data string) []string {
 	if data == "" {
 		return nil
@@ -99,9 +102,10 @@ func splitLines(data string) []string {
 	return lines
 }
 
-// OSRelease 移植 sysinfo_server.py 的 os_release:
-// 按候选顺序取第一个存在的文件,逐行解析 key=value(去引号、跳注释/空行/无 '=' 行);
-// 文件缺失或读取失败时返回 {"error": ...} 字典(键与文案与 py 版逐字对齐)。
+// OSRelease ports sysinfo_server.py's os_release: takes the first existing file in
+// candidate order, parses key=value per line (strip quotes, skip comments/empty lines/
+// lines without '='); missing or unreadable file returns an {"error": ...} dict (keys
+// and messages align verbatim with Python).
 func (s *Service) OSRelease() map[string]any {
 	candidates := []string{"/etc/os-release", "/usr/lib/os-release"}
 	targetFile := ""
@@ -118,8 +122,8 @@ func (s *Service) OSRelease() map[string]any {
 	data := map[string]any{}
 	raw, err := os.ReadFile(targetFile)
 	if err != nil {
-		// 读取异常的 Go 等价错误串(python 为 OSError 消息,
-		// 消息正文为 OS 原生,格式外壳逐字一致)。
+		// Go equivalent of Python's OSError message on read failure
+		// (body is OS-native; the format wrapper matches verbatim).
 		return map[string]any{"error": fmt.Sprintf("Failed to read os-release: %v", err)}
 	}
 	for _, line := range splitLines(string(raw)) {
@@ -129,8 +133,8 @@ func (s *Service) OSRelease() map[string]any {
 		}
 		k, v, _ := strings.Cut(line, "=") // split("=", 1)
 		k, v = pyStrip(k), pyStrip(v)
-		// 成对双引号或单引号则去掉首尾各一字符;
-		// Python 切片对长度为 1 的引号串取 [1:-1] 得空串,Go 显式复刻。
+		// Matching paired double or single quotes drop one char from each end;
+		// Python slicing a 1-char quoted string [1:-1] yields empty; Go replicates explicitly.
 		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
 			v = v[1 : len(v)-1]
 		} else if len(v) == 1 && (v[0] == '"' || v[0] == '\'') {

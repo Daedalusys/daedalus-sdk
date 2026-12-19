@@ -1,4 +1,4 @@
-// pathguard 包的表驱动测试:逐条锁定路径校验语义(权威实现为本包)。
+// Table-driven tests for package pathguard: pin path validation semantics case by case (this package is authoritative).
 package pathguard
 
 import (
@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// TestAllowedDirs 锁定白名单常量内容与顺序(任何漂移都必须先改此测试)。
+// TestAllowedDirs pins the allowlist constant contents and order (any drift requires changing this test first).
 func TestAllowedDirs(t *testing.T) {
 	want := []string{"/home", "/var/log", "/tmp"}
 	if len(AllowedDirs) != len(want) {
@@ -21,8 +21,8 @@ func TestAllowedDirs(t *testing.T) {
 	}
 }
 
-// TestNormalizePath 覆盖词法规范化(dotdot 弹栈、
-// 空段与 '.' 丢弃;栈空时 pop 为 no-op,不会越过根)。
+// TestNormalizePath covers lexical normalization (dotdot pop, dropping empty
+// segments and '.'; pop on empty stack is a no-op and never crosses root).
 func TestNormalizePath(t *testing.T) {
 	tests := []struct {
 		in   string
@@ -50,7 +50,7 @@ func TestValidatePath_Rejections(t *testing.T) {
 	tests := []struct {
 		name      string
 		path      string
-		wantError string // 错误消息必须包含的子串
+		wantError string // substring the error message must contain
 	}{
 		{"空字符串", "", "non-empty string"},
 		{"空字节", "/tmp/a\x00b", "null bytes are forbidden"},
@@ -58,7 +58,7 @@ func TestValidatePath_Rejections(t *testing.T) {
 		{"点开头相对路径", "./tmp/x", "only absolute paths are permitted"},
 		{"dotdot 穿越到 /etc", "/home/../etc/shadow", "outside allowed directories"},
 		{"dotdot 穿越到根", "/tmp/../../etc/passwd", "outside allowed directories"},
-		// 前缀必须带 '/' 边界:/home2 不是 /home 的子路径。
+		// Prefix matching requires a '/' boundary: /home2 is not a child of /home.
 		{"home2 前缀边界", "/home2", "outside allowed directories"},
 		{"home2 深层", "/home2/x/y", "outside allowed directories"},
 		{"tmp2 前缀边界", "/tmp2", "outside allowed directories"},
@@ -70,7 +70,7 @@ func TestValidatePath_Rejections(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// write 两个分支都必须执行同一套规则(ts 忽略 _write)。
+			// Both write branches must execute the same rules (TS ignores _write).
 			for _, write := range []bool{false, true} {
 				got, err := ValidatePath(tc.path, write)
 				if err == nil {
@@ -85,14 +85,14 @@ func TestValidatePath_Rejections(t *testing.T) {
 }
 
 func TestValidatePath_AllowlistAccess(t *testing.T) {
-	// 本机事实前提:/tmp 与 /var/log 都是真实目录(/var/log/daedalus 仅按词法解析)。
+	// Host fact premise: /tmp and /var/log are real directories (/var/log/daedalus is lexical only).
 	requireRealPath(t, "/tmp", "/tmp")
 	requireRealPath(t, "/var/log", "/var/log")
 
 	tests := []struct {
 		name string
 		path string
-		want string // 期望的规范化返回值
+		want string // expected canonical return value
 	}{
 		{"tmp 精确匹配", "/tmp", "/tmp"},
 		{"home 精确匹配", "/home", "/home"},
@@ -114,10 +114,10 @@ func TestValidatePath_AllowlistAccess(t *testing.T) {
 	}
 }
 
-// TestValidatePath_SymlinkEscape 验证符号链接解析封堵两类逃逸:
-//  1. 链接目标真实存在(/etc/shadow);
-//  2. 链接目标末段不存在(/etc/daedalus_missing)——必须由父目录逐级解析
-//     才能识别逃逸,纯词法规范化会放行。
+// TestValidatePath_SymlinkEscape verifies symlink resolution blocks two escapes:
+//  1. link target exists (/etc/shadow);
+//  2. link target leaf does not exist (/etc/daedalus_missing) — only step-by-step
+//     parent resolution detects the escape; pure lexical normalization would let it through.
 func TestValidatePath_SymlinkEscape(t *testing.T) {
 	base := mustMkdirTempUnderTmp(t)
 	link := filepath.Join(base, "escape")
@@ -137,7 +137,7 @@ func TestValidatePath_SymlinkEscape(t *testing.T) {
 	}
 }
 
-// TestValidatePath_SymlinkInsideAllowlist 白名单内部的合法符号链接必须放行。
+// TestValidatePath_SymlinkInsideAllowlist: legitimate symlinks inside the allowlist must pass.
 func TestValidatePath_SymlinkInsideAllowlist(t *testing.T) {
 	base := mustMkdirTempUnderTmp(t)
 	realFile := filepath.Join(base, "real.txt")
@@ -157,8 +157,9 @@ func TestValidatePath_SymlinkInsideAllowlist(t *testing.T) {
 	}
 }
 
-// TestValidatePath_MissingNestedWrite 验证 write_file 对"整链不存在"路径的回退:
-// 深层父目录不存在时按词法规范化,路径仍在白名单内则放行。
+// TestValidatePath_MissingNestedWrite verifies the write_file fallback for a path whose
+// whole chain is missing: when deep parent dirs do not exist, lexically normalize and
+// allow if still inside the allowlist.
 func TestValidatePath_MissingNestedWrite(t *testing.T) {
 	base := mustMkdirTempUnderTmp(t)
 	deep := filepath.Join(base, "missing", "deeper", "newfile.txt")
@@ -171,7 +172,7 @@ func TestValidatePath_MissingNestedWrite(t *testing.T) {
 	}
 }
 
-// TestValidateWritePath_RejectsProc 验证写操作拒绝伪文件系统 /proc。
+// TestValidateWritePath_RejectsProc verifies writes to the /proc pseudo filesystem are rejected.
 func TestValidateWritePath_RejectsProc(t *testing.T) {
 	got, err := ValidateWritePath("/proc/self/cmdline")
 	if err == nil {
@@ -182,9 +183,9 @@ func TestValidateWritePath_RejectsProc(t *testing.T) {
 	}
 }
 
-// TestValidateWritePath_RejectsEtcShadow 验证写操作拒绝 /etc 下敏感文件。
-// (/etc 整体在只读系统目录清单内,纵深防御下先于 forbiddenWritePatterns 命中,
-// 两者都达到"拒绝"的安全目标。)
+// TestValidateWritePath_RejectsEtcShadow verifies writes to sensitive files under /etc
+// are rejected. (/etc as a whole is in the read-only system dir list, so defense in
+// depth hits it before forbiddenWritePatterns; both achieve the "reject" security goal.)
 func TestValidateWritePath_RejectsEtcShadow(t *testing.T) {
 	got, err := ValidateWritePath("/etc/shadow")
 	if err == nil {
@@ -195,10 +196,10 @@ func TestValidateWritePath_RejectsEtcShadow(t *testing.T) {
 	}
 }
 
-// TestValidateWritePath_ForbiddenPatternsIndependent 验证 forbiddenWritePatterns
-// 独立于 readOnlySystemDirs 生效:临时清空只读目录清单并把 AllowedDirs 设为 /etc,
-// 模拟"白名单被错配放宽"的纵深防御场景,/etc/shadow 仍必须在 forbiddenWritePatterns
-// 层被拒。
+// TestValidateWritePath_ForbiddenPatternsIndependent verifies forbiddenWritePatterns
+// works independently of readOnlySystemDirs: temporarily empty the read-only list and
+// set AllowedDirs to /etc to simulate "allowlist misconfigured wider", /etc/shadow must
+// still be rejected at the forbiddenWritePatterns layer.
 func TestValidateWritePath_ForbiddenPatternsIndependent(t *testing.T) {
 	savedRO := readOnlySystemDirs
 	savedAllowed := AllowedDirs
@@ -218,8 +219,9 @@ func TestValidateWritePath_ForbiddenPatternsIndependent(t *testing.T) {
 	}
 }
 
-// TestValidateWritePath_RejectsSymlinkEscape 验证白名单内的符号链接指向敏感
-// 文件时必须被拒(写路径强制完整 realpath 解析后落到 /etc/shadow)。
+// TestValidateWritePath_RejectsSymlinkEscape verifies a symlink inside the allowlist
+// pointing to a sensitive file is rejected (write paths force full realpath resolution,
+// landing on /etc/shadow).
 func TestValidateWritePath_RejectsSymlinkEscape(t *testing.T) {
 	base := mustMkdirTempUnderTmp(t)
 	link := filepath.Join(base, "escape-shadow")
@@ -235,8 +237,8 @@ func TestValidateWritePath_RejectsSymlinkEscape(t *testing.T) {
 	}
 }
 
-// TestValidateWritePath_RejectsNonexistentTarget 验证写路径强制完整 realpath:
-// 末段不存在(且父目录不存在)时必须拒绝,不允许回退到词法规范化。
+// TestValidateWritePath_RejectsNonexistentTarget verifies write paths require full
+// realpath: a missing leaf (with missing parent) must be rejected, no lexical fallback.
 func TestValidateWritePath_RejectsNonexistentTarget(t *testing.T) {
 	got, err := ValidateWritePath("/home/pathguard_missing_parent_zzz/file.txt")
 	if err == nil {
@@ -247,7 +249,7 @@ func TestValidateWritePath_RejectsNonexistentTarget(t *testing.T) {
 	}
 }
 
-// TestValidateWritePath_AllowsWhitelistedTarget 验证 /tmp 下真实存在文件可写。
+// TestValidateWritePath_AllowsWhitelistedTarget verifies a real existing file under /tmp is writable.
 func TestValidateWritePath_AllowsWhitelistedTarget(t *testing.T) {
 	f, err := os.CreateTemp("/tmp", "pathguard-write-*")
 	if err != nil {
@@ -267,8 +269,8 @@ func TestValidateWritePath_AllowsWhitelistedTarget(t *testing.T) {
 	}
 }
 
-// TestValidateWritePath_AllowsAllowedDirSubpath 验证白名单目录本身及其子路径
-// 在真实存在时放行。
+// TestValidateWritePath_AllowsAllowedDirSubpath verifies an allowlisted dir itself and
+// its subpaths pass when they really exist.
 func TestValidateWritePath_AllowsAllowedDirSubpath(t *testing.T) {
 	requireRealPath(t, "/home", "/home")
 	got, err := ValidateWritePath("/home")
@@ -280,7 +282,7 @@ func TestValidateWritePath_AllowsAllowedDirSubpath(t *testing.T) {
 	}
 }
 
-// requireRealPath 锁定本机 realpath 事实,不满足时跳过(而非误报失败)。
+// requireRealPath pins a host realpath fact and skips when unmet (rather than a false failure).
 func requireRealPath(t *testing.T, p, want string) {
 	t.Helper()
 	r, err := filepath.EvalSymlinks(p)
@@ -292,7 +294,7 @@ func requireRealPath(t *testing.T, p, want string) {
 	}
 }
 
-// mustMkdirTempUnderTmp 在 /tmp(fs 白名单目录)下创建临时目录并注册清理。
+// mustMkdirTempUnderTmp creates a temp dir under /tmp (an fs allowlist dir) and registers cleanup.
 func mustMkdirTempUnderTmp(t *testing.T) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "pathguard-test-*")

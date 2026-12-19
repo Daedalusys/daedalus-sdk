@@ -2,9 +2,10 @@ package pending
 
 import "testing"
 
-// 指纹是跨仓契约:core 与 plugins 已按同一算法写下历史批准记录,
-// 连接方式或分隔符一变,所有历史批准都会失效。金样值独立于实现存在,
-// 用来证明 SDK 的实现与旧实现逐字一致。
+// Fingerprints are a cross-repo contract: core and plugins have written historical
+// approval records with the same algorithm; changing the join or separator invalidates
+// all historical approvals. Golden values exist independently of the implementation,
+// proving the SDK implementation matches the old one verbatim.
 func TestArgvSHA256_Golden(t *testing.T) {
 	cases := []struct {
 		name string
@@ -17,7 +18,7 @@ func TestArgvSHA256_Golden(t *testing.T) {
 			"013995b36a7a6e5a76e5c9f28a81bd0d25ee4409664d349d3af44a339e4c7100",
 		},
 		{
-			// 这条是 core 侧手算的常量,不是从任何实现里跑出来的。
+			// This one is a hand-computed constant from the core side, not produced by any implementation.
 			"停止用户单元",
 			[]string{"systemctl", "--user", "stop", "nginx.service"},
 			"802d8be0ec50f15ec1cff1b7187c5f7867d52f1e49891389b44051954c532251",
@@ -43,8 +44,8 @@ func TestArgvSHA256_Golden(t *testing.T) {
 	}
 }
 
-// 分隔符必须让「一个参数里带空格」与「两个参数」分得开:
-// 用空格连接时这两种 argv 会撞成同一个指纹,批准就绑错了命令。
+// The separator must tell "one argument containing a space" apart from "two arguments":
+// joining with spaces would collide these argvs, binding the approval to the wrong command.
 func TestArgvSHA256_SeparatorIsUnambiguous(t *testing.T) {
 	if ArgvSHA256([]string{"a b"}) == ArgvSHA256([]string{"a", "b"}) {
 		t.Fatal("[\"a b\"] 与 [\"a\",\"b\"] 的指纹相同:分隔符选错了")

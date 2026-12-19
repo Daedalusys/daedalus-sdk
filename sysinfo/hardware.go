@@ -1,5 +1,5 @@
-// hardware.go 移植 sysinfo_server.py 的 hardware_info
-// (CPU / 内存 / 磁盘三个部分的读取与聚合)。
+// hardware.go ports sysinfo_server.py's hardware_info
+// (read and aggregation of the CPU / memory / disk sections).
 package sysinfo
 
 import (
@@ -9,19 +9,19 @@ import (
 	"syscall"
 )
 
-// DiskUsage 是单个文件系统挂载点的用量(字节),对应 shutil.disk_usage 的三元组。
+// DiskUsage is the usage of one filesystem mount point (bytes), matching shutil.disk_usage's triple.
 type DiskUsage struct {
 	Total int64
 	Used  int64
-	Free  int64 // bavail * frsize:非特权用户实际可得
+	Free  int64 // bavail * frsize: actually available to unprivileged users
 }
 
-// DiskUsageFunc 是磁盘用量的注入签名(生产实现见 StatfsDiskUsage)。
+// DiskUsageFunc is the injection signature for disk usage (production implementation: StatfsDiskUsage).
 type DiskUsageFunc func(path string) (DiskUsage, error)
 
-// StatfsDiskUsage 用 stdlib syscall.Statfs 复刻 shutil.disk_usage:
-// os.statvfs 的 f_frsize/f_blocks/f_bfree/f_bavail ↔ Statfs_t 的
-// Frsize/Blocks/Bfree/Bavail(Go 无 os.statvfs,零新增依赖的等价实现)。
+// StatfsDiskUsage replicates shutil.disk_usage via stdlib syscall.Statfs:
+// os.statvfs f_frsize/f_blocks/f_bfree/f_bavail ↔ Statfs_t Frsize/Blocks/Bfree/Bavail
+// (Go has no os.statvfs; equivalent implementation with zero new dependencies).
 func StatfsDiskUsage(path string) (DiskUsage, error) {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(path, &st); err != nil {
@@ -34,10 +34,10 @@ func StatfsDiskUsage(path string) (DiskUsage, error) {
 	return DiskUsage{Total: total, Used: used, Free: free}, nil
 }
 
-// HardwareInfo 移植 sysinfo_server.py 的 hardware_info:
-// 返回 {"cpu": ..., "memory": ..., "disk": ...} 三层结构,
-// 各部分缺失/出错时以 {"error": ...} 子字典替代(键名与文案逐字对齐 py;
-// 读取异常的消息正文为 OS 原生文本,即 py str(e) 的 Go 等价)。
+// HardwareInfo ports sysinfo_server.py's hardware_info: returns the three-level
+// {"cpu": ..., "memory": ..., "disk": ...} structure; missing/error sections are replaced
+// with {"error": ...} sub-dicts (keys and messages align verbatim with Python; read-error
+// text is OS-native, the Go equivalent of Python str(e)).
 func (s *Service) HardwareInfo() map[string]any {
 	result := map[string]any{
 		"cpu":    map[string]any{},
@@ -51,10 +51,10 @@ func (s *Service) HardwareInfo() map[string]any {
 			result["cpu"] = map[string]any{"error": err.Error()}
 		} else {
 			model := ""
-			haveModel := false // 对应 py 的 "model_name is None" 判定
+			haveModel := false // matches Python's "model_name is None" check
 			cores := 0
 			for _, line := range splitLines(string(raw)) {
-				// "processor" 前缀计核数;首个含 ":" 的"model name"行取值,后续行不覆盖。
+				// "processor" prefix counts cores; the first "model name" line with ':' supplies the value, later lines do not overwrite.
 				if strings.HasPrefix(line, "processor") {
 					cores++
 				} else if !haveModel && strings.HasPrefix(line, "model name") {
@@ -64,7 +64,7 @@ func (s *Service) HardwareInfo() map[string]any {
 					}
 				}
 			}
-			// model_name or "Unknown":空串与 None 一样落 "Unknown"。
+			// model_name or "Unknown": empty string, like None, falls to "Unknown".
 			if model == "" {
 				model = "Unknown"
 			}
@@ -115,17 +115,17 @@ func (s *Service) HardwareInfo() map[string]any {
 	return result
 }
 
-// round2 复刻 Python round(x, 2)。CPython 的 round 是对二进制 double 真值
-// 做"正确舍入 + ties-to-even"的十进制舍入;先乘 100 再地板判断会被
-// 中间浮点误差扭曲(如 2.675*100 恰好落到 267.5 而误判)。Go 的
-// strconv.FormatFloat(v,'f',2,64) 正是"对该 double 真值保留 2 位小数、
-// 四舍六入五成双"的正确舍入,与其 CPython 语义逐位一致,故借十进制
-// 字符串往返实现。
+// round2 replicates Python round(x, 2). CPython round performs correct decimal rounding
+// (ties-to-even) on the true binary double value; multiplying by 100 then flooring gets
+// distorted by intermediate floating-point error (e.g. 2.675*100 lands exactly on 267.5
+// and misjudges). Go's strconv.FormatFloat(v,'f',2,64) is exactly "preserve 2 decimals on
+// the true double value, round half to even", matching CPython bit-for-bit, so we round
+// through a decimal string.
 func round2(v float64) float64 {
 	r, err := strconv.ParseFloat(strconv.FormatFloat(v, 'f', 2, 64), 64)
 	if err != nil {
-		// NaN/±Inf 场景 FormatFloat/ParseFloat 可无损往返,理论不可达;
-		// 兜底原样返回,绝不 panic。
+		// NaN/±Inf: FormatFloat/ParseFloat round-trips losslessly, theoretically unreachable;
+		// return as-is as a fallback, never panic.
 		return v
 	}
 	return r

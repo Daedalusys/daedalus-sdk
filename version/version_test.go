@@ -1,6 +1,8 @@
-// version_test.go 锁定两件事:发布 tag 与 version.Version 一致(门禁存在),以及本次发布的目标版本。
-// 常量与 tag 漂过一次(v0.5.0 发布时常量还停在 0.4.0),所以门禁本身要被测到。
-// 目标版本钉在 TestVersionConstantPinsReleaseTarget 里,发版前常规 CI 就能拦下漏改。
+// version_test.go locks two things: release tag and version.Version agree (the gate
+// exists), and the target version of this release. The constant and tag drifted once
+// (at v0.5.0 release the constant was still 0.4.0), so the gate itself is tested. The
+// target version is pinned in TestVersionConstantPinsReleaseTarget, so normal pre-release
+// CI catches a missed bump.
 package version
 
 import (
@@ -9,9 +11,9 @@ import (
 	"testing"
 )
 
-// TestVersionConstantPinsReleaseTarget 把「本次要发的版本」钉在测试里。
-// release.yml 的比对只在推 tag 时生效,常量漏改要等 tag 上去才炸;这条断言让
-// 发版前的常规 CI 当场变红。
+// TestVersionConstantPinsReleaseTarget pins "the version to release" in the test. The
+// release.yml comparison only runs on tag push, so a missed constant bump would wait
+// until the tag blows up; this assertion turns pre-release CI red immediately.
 func TestVersionConstantPinsReleaseTarget(t *testing.T) {
 	const want = "0.6.0"
 	if Version != want {

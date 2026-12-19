@@ -1,5 +1,5 @@
-// Package version 提供三仓共享的版本号常量,避免散落各处造成漂移。
+// Package version provides the version constant shared by the three repos, avoiding drift across copies.
 package version
 
-// Version 是语义化版本号,由发布流程统一递增;core 与 plugins 的二进制均以此自报版本。
+// Version is the semver version, incremented uniformly by the release process; core and plugins binaries self-report it.
 const Version = "0.6.0"

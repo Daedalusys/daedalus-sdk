@@ -2,7 +2,7 @@ package slot
 
 import "testing"
 
-// slot_test.go —— 钉 Level token 全集与接入门(线协议逐字节冻结)。
+// slot_test.go — pins the Level token universe and access gate (wire protocol frozen byte for byte).
 
 func TestLevelTokens(t *testing.T) {
 	for _, l := range []Level{LevelBuild, LevelRestart, LevelRuntime, LevelHotSwap} {

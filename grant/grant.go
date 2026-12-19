@@ -1,8 +1,12 @@
-// Package grant 实现条子(grant)的数据形态、签发者授权判定与用量记账。
+// Package grant implements the grant data shape, signer authorization decisions,
+// and usage accounting.
 //
-// 校验的唯一权威在消费侧:签发身份取文件属主 uid,JSON 里的 issued_by 只作线索;
-// 范围/有效期/次数一律按签发者名单与全局硬上限重新判定,伪造字段或绕过签发
-// 命令直接塞文件都无效。依赖方向单一:本包依赖 autonomy,autonomy 不认识本包。
+// Validation authority lives entirely on the consumer side: signer identity comes
+// from the file owner uid, and issued_by in JSON is only a hint; scope, expiry,
+// and use counts are re-evaluated against the signer list and global hard caps,
+// so forged fields or dropping in a file without the signing command have no
+// effect. Dependency direction is one-way: this package depends on autonomy,
+// while autonomy does not know about this package.
 package grant
 
 import (
@@ -19,16 +23,16 @@ import (
 )
 
 const (
-	// GlobalMaxTTL 是条子有效期的全局硬上限:防止签出一张近乎永久的条子。
+	// GlobalMaxTTL is the global hard cap on grant lifetime: prevents signing a near-permanent grant.
 	GlobalMaxTTL = 24 * time.Hour
-	// GlobalMaxUses 是单张条子可用次数的全局硬上限。
+	// GlobalMaxUses is the global hard cap on how many times one grant may be used.
 	GlobalMaxUses = 10
 )
 
-// Grant 是一张条子:对若干作用域的一次性授权。
-// IssuedBy 只是线索,权威身份由调用方给的属主 uid/属主名决定。
-// 读条子文件必须走 Parse(它做严格校验并归一时间),不要用 json.Unmarshal:
-// 后者会静默产出零值字段的空壳。
+// Grant is a grant: one-shot authorization for a set of scopes.
+// IssuedBy is only a hint; authoritative identity comes from the caller-supplied owner uid/name.
+// Reading a grant file must go through Parse (strict validation and time normalization), not
+// json.Unmarshal: the latter silently produces a hollow struct with zero-valued fields.
 type Grant struct {
 	ID        string
 	Scope     []string
@@ -37,20 +41,22 @@ type Grant struct {
 	ExpiresAt time.Time
 	MaxUses   int
 	Note      string
-	// ForUID 是「这张条子给谁用」的权威字段(执行者 uid)。
-	// nil = 未指定。指针而不是 uint32 是因为 uid 0 是 root 自己:用 0 同时表达
-	// 「未指定」与「给 root」会让两种条子长得一样,而这两种的判定完全相反。
+	// ForUID is the authoritative "who may use this grant" field (executor uid).
+	// nil = unspecified. A pointer rather than uint32 because uid 0 is root itself:
+	// using 0 for both "unspecified" and "root" would make the two grants look the
+	// same while their decisions are opposite.
 	//
-	// 它只在条子文件**属主是 root** 时被采信:root 拥有的文件别人改不动,所以
-	// root 写下的这句话可信;属主不是 root 时这个字段一律忽略(见 BindExecutor)。
+	// It is honored only when the grant file owner is **root**: root-owned files
+	// cannot be changed by others, so claims written by root are trustworthy; when
+	// the owner is not root this field is always ignored (see BindExecutor).
 	ForUID *uint32
-	// ForUser 是 ForUID 对应的账号名,只作展示(人读条子文件时看得懂)。
-	// 判定一律以 ForUID 为准:账号名会改、会被复用,uid 不会。
+	// ForUser is the account name matching ForUID; display only (so humans can read the file).
+	// Decisions always use ForUID: account names can change and be reused, uids cannot.
 	ForUser string
 }
 
-// wireGrant 是条子文件的 JSON 形态:时间用 RFC3339 字符串,便于人工审阅。
-// Parse 与 MarshalJSON 共用它,读写两端不另立事实源。
+// wireGrant is the JSON shape of a grant file: times use RFC3339 strings for
+// human review. Parse and MarshalJSON share it, so read and write use one source of truth.
 type wireGrant struct {
 	ID        string   `json:"id"`
 	Scope     []string `json:"scope"`
@@ -63,8 +69,9 @@ type wireGrant struct {
 	ForUser   string   `json:"for_user,omitempty"`
 }
 
-// Parse 解析条子文件内容。缺字段/时间非法/作用域非法/未知键一律拒绝:
-// 条子文件是授权凭据,解析宽松等于把伪造空间留给写文件的人。
+// Parse decodes grant file content. Missing fields, invalid times, invalid scopes,
+// and unknown keys are all rejected: a grant file is an authorization credential,
+// and loose parsing leaves forging room for whoever can write the file.
 func Parse(data []byte) (*Grant, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -72,8 +79,9 @@ func Parse(data []byte) (*Grant, error) {
 	if err := dec.Decode(&w); err != nil {
 		return nil, fmt.Errorf("grant: 解析条子失败: %w", err)
 	}
-	// 残余内容不能用 dec.More() 判:它对紧跟的 ] / } 会返回 false,尾串就被放过了。
-	// 再解码一次拿到 io.EOF 才算 JSON 真的结束。
+	// Trailing content cannot be detected with dec.More(): it returns false for a
+	// following ] or }, letting a trailing token slip through. Decode once more and
+	// require io.EOF to know the JSON truly ended.
 	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("grant: 条子 JSON 之后有多余内容")
 	}
@@ -88,7 +96,7 @@ func Parse(data []byte) (*Grant, error) {
 		if err != nil {
 			return nil, fmt.Errorf("grant: 条子范围 %q 非法: %w", raw, err)
 		}
-		// 目标段是通配模式:写坏了会让条子在消费侧静默不匹配,不如解析期就拒。
+		// A target segment is a glob pattern: a malformed one would silently fail to match on the consumer side, so reject it at parse time.
 		if _, err := path.Match(sc.Target, ""); err != nil {
 			return nil, fmt.Errorf("grant: 条子范围 %q 的目标通配非法: %w", raw, err)
 		}
@@ -123,9 +131,9 @@ func Parse(data []byte) (*Grant, error) {
 	}, nil
 }
 
-// validateBinding 校验「这张条子给谁用」的两个字段:要么都填,要么都空。
-// 单独填 for_user 会让「给谁」与「谁能用」两件事脱节(人看到 alice,判定却按
-// 未绑定处理),所以那种形状一律拒,不做善意猜测。
+// validateBinding checks the two "who may use this grant" fields: both set, or both empty.
+// Setting only for_user decouples "who it names" from "who may use it" (a human sees
+// alice while the decision treats it as unbound), so reject that shape instead of guessing.
 func validateBinding(forUID *uint32, forUser string) error {
 	if forUID == nil && forUser == "" {
 		return nil
@@ -139,8 +147,9 @@ func validateBinding(forUID *uint32, forUser string) error {
 	return validateForUser(forUser)
 }
 
-// validateForUser 校验 for_user:它会进「谁拿到这张条子」的判定,形态必须收窄。
-// 只允许常见的用户名形态(字母数字与少量符号),拒绝路径分隔符、控制字符与空串。
+// validateForUser checks for_user: it feeds the "who may use this grant" decision, so its
+// shape must be narrow. Only common username shapes are allowed (alphanumerics and a few
+// symbols); path separators, control characters, and the empty string are rejected.
 func validateForUser(name string) error {
 	if name == "" {
 		return nil
@@ -159,7 +168,7 @@ func validateForUser(name string) error {
 	return nil
 }
 
-// MarshalJSON 输出条子文件内容:时间恒 UTC RFC3339,与 Parse 互为逆运算。
+// MarshalJSON writes the grant file content: times are always UTC RFC3339, the inverse of Parse.
 func (g Grant) MarshalJSON() ([]byte, error) {
 	w := wireGrant{
 		ID:        g.ID,
@@ -179,8 +188,9 @@ func (g Grant) MarshalJSON() ([]byte, error) {
 	return data, nil
 }
 
-// Covers 判断条子是否覆盖给定作用域:任一条范围逐段匹配即算覆盖。
-// 范围条目解析不了时整张条子作废(fail-closed),坏条目不得被静默跳过。
+// Covers reports whether the grant covers the given scope: any scope entry matching
+// segment by segment counts. If an entry cannot be parsed the whole grant is void
+// (fail-closed); bad entries must not be silently skipped.
 func (g *Grant) Covers(s autonomy.Scope) bool {
 	scopes, err := g.parsedScopes()
 	if err != nil {
@@ -194,7 +204,7 @@ func (g *Grant) Covers(s autonomy.Scope) bool {
 	return false
 }
 
-// Expired 判断条子是否已过期:到期瞬间即算过期。
+// Expired reports whether the grant has expired: the expiry instant itself counts as expired.
 func (g *Grant) Expired(now time.Time) bool {
 	if g == nil {
 		return true
@@ -202,12 +212,16 @@ func (g *Grant) Expired(now time.Time) bool {
 	return !g.ExpiresAt.After(now)
 }
 
-// Authorize 判定条子能否被消费:签发者是否合法、范围/有效期/次数是否在其上限内。
+// Authorize decides whether a grant may be consumed: whether the signer is valid and
+// whether scope / expiry / use count are within their limits.
 //
-// 权威身份是调用方给的属主 uid 与属主名(文件的属主),条子自称的 issued_by 一律不看。
-// 闸门顺序:条子自身合法性 → 全局硬上限 → 过期 → 危险名单 → root 放行 → 签发者闸门。
-// 全局硬上限、过期、危险名单刻意排在 root 放行之前:它们约束的是条子与目标本身,
-// 不是"谁签的",root 也不能用身份绕开(危险对象本就不该有自主条子)。
+// Authoritative identity is the caller-supplied owner uid and name (the file owner);
+// the grant's self-declared issued_by is never consulted.
+// Gate order: grant validity → global hard caps → expiry → dangerous list → root
+// bypass → signer gate. Global caps, expiry, and the dangerous list deliberately come
+// before the root bypass: they constrain the grant and target themselves, not "who
+// signed it", so root cannot use its identity to bypass them (dangerous objects must
+// have no autonomous grant at all).
 func Authorize(cfg *autonomy.Config, g *Grant, ownerUID uint32, ownerName string, now time.Time) error {
 	if g == nil {
 		return fmt.Errorf("grant: 条子为空")
@@ -229,7 +243,7 @@ func Authorize(cfg *autonomy.Config, g *Grant, ownerUID uint32, ownerName string
 	if ttl > GlobalMaxTTL {
 		return fmt.Errorf("grant: 条子有效期 %s 超过全局上限 %s", ttl, GlobalMaxTTL)
 	}
-	// 危险对象不该有自主条子:root 也不例外,所以这道闸门在 root 放行之前。
+	// Dangerous objects must not have autonomous grants, root included, so this gate precedes the root bypass.
 	if err := checkDangerous(cfg, scopes); err != nil {
 		return err
 	}
@@ -243,8 +257,8 @@ func Authorize(cfg *autonomy.Config, g *Grant, ownerUID uint32, ownerName string
 	if err != nil {
 		return err
 	}
-	// 上限为 0 只可能来自程序内构造的配置(加载期已要求必填):按 fail-closed 拒,
-	// 绝不把"少写字段"解释成"不限制"。
+	// A cap of 0 can only come from programmatically constructed config (required at
+	// load time): reject fail-closed, never read "missing field" as "unlimited".
 	if signer.MaxTTL <= 0 {
 		return fmt.Errorf("grant: 签发者 %q 的 max_ttl 未配置,拒绝授权", ownerName)
 	}
@@ -265,28 +279,31 @@ func Authorize(cfg *autonomy.Config, g *Grant, ownerUID uint32, ownerName string
 	return nil
 }
 
-// BindExecutor 判断「这张条子能不能给这个执行者用」。
+// BindExecutor decides whether this grant may be used by this executor.
 //
-// 签发者是文件属主,执行者是真正跑消费侧的那个身份(agent 进程的用户)。
-// 两者必须分开:一张没绑执行者的条子就是**节点级通行证** —— 任何本地用户的
-// agent 都能拿去用,而动作发生在**使用者**自己的 user 域里,于是「人类点头的
-// 那件事」和人真正做的事对不上号。
+// The signer is the file owner; the executor is the identity actually running on the
+// consumer side (the agent process user). The two must stay separate: a grant not
+// bound to an executor is a **node-level pass** — any local user's agent could use
+// it, while the action runs in the **user's** own domain, so what the human approved
+// and what actually happens would not line up.
 //
-// 判定只信两样东西:文件属主(来自 stat,不可伪造)与条子里的 for_uid。JSON 里
-// 其它自报字段一律不认。
+// Only two things are trusted: the file owner (from stat, unforgeable) and for_uid
+// in the grant. Other self-declared JSON fields are ignored.
 //
-//	属主 == 执行者               → 自己的条子自己用
-//	属主 == root 且 for_uid 匹配 → root 签给你
-//	属主 == root 且未绑定        → 拒(root 必须写明给谁;root 自己也不行)
-//	属主 != root 且声明了 for_uid → 拒(非 root 属主改得了自己的文件,这句话不算数)
-//	其余                         → 拒(条子属于别人)
+//	owner == executor               → own grant for own use
+//	owner == root and for_uid match → root signed it for you
+//	owner == root and unbound       → reject (root must name the user; root itself too)
+//	owner != root and for_uid set   → reject (non-root owner can rewrite the file, so the claim is void)
+//	otherwise                       → reject (grant belongs to someone else)
 //
-// for_uid 只在**属主是 root** 时被采信:非 root 属主随时能改写自己的条子文件,
-// 那句话只能代表他自己,不能代表「这张给谁」。反过来,root 拥有的文件别人改不动,
-// 所以 root 写下的 for_uid 可信。
+// for_uid is honored only when the owner is **root**: a non-root owner can rewrite
+// its own grant file at any time, so that claim only speaks for the owner, not for
+// "who this grant is for". Conversely, root-owned files cannot be changed by others,
+// so for_uid written by root is trustworthy.
 //
-// for_uid 比账号名可靠:账号会被改名、被删除后复用同一个名字,uid 不会。
-// uid 0 是 root 自己,不是「未指定」—— 未指定用 nil 表达,不用 0 冒充。
+// for_uid is more reliable than an account name: accounts can be renamed, deleted,
+// and their names reused; uids cannot. uid 0 is root itself, not "unspecified" —
+// unspecified is expressed as nil, never faked with 0.
 func BindExecutor(g *Grant, ownerUID uint32, ownerName string, executorUID uint32, executorName string) error {
 	if g == nil {
 		return fmt.Errorf("grant: 条子为空")
@@ -295,7 +312,7 @@ func BindExecutor(g *Grant, ownerUID uint32, ownerName string, executorUID uint3
 		return fmt.Errorf("grant: 非 root 属主(%q)的条子不能指定执行者;绑定使用者只能由 root 签", ownerName)
 	}
 	if ownerUID == 0 {
-		// root 签的条子必须写明给谁:没写明的就是节点级通行证,谁都能拿去用。
+		// A root-signed grant must name its user: one without a name is a node-level pass anyone can use.
 		if g.ForUID == nil {
 			return fmt.Errorf("grant: root 签的条子必须写明给谁(for_user),否则任何人都能拿去用")
 		}
@@ -310,10 +327,11 @@ func BindExecutor(g *Grant, ownerUID uint32, ownerName string, executorUID uint3
 	return nil
 }
 
-// BoundExecutorUID 返回这张条子唯一合法的执行者 uid(供 `grant list` 找对账本)。
-// bound=false 表示这张条子在当前属主下没有合法执行者(root 签但没写明给谁,
-// 或非 root 属主却声明了 for_uid)。本函数与 BindExecutor 的绑定半段同源,
-// 由一致性测试钉住 —— 两处各推一份必然漂移,而漂移的那一处就是越权口子。
+// BoundExecutorUID returns the only legal executor uid for this grant (used by
+// `grant list` to pick the right ledger). bound=false means the grant has no legal
+// executor under the current owner (root signed without naming anyone, or a non-root
+// owner declared for_uid). It shares the binding half of BindExecutor and is pinned
+// by a consistency test — deriving it twice would drift, and drift is a privilege-escalation hole.
 func BoundExecutorUID(g *Grant, ownerUID uint32) (uid uint32, bound bool) {
 	if g == nil {
 		return 0, false
@@ -330,7 +348,7 @@ func BoundExecutorUID(g *Grant, ownerUID uint32) (uid uint32, bound bool) {
 	return *g.ForUID, true
 }
 
-// parsedScopes 解析条子里的全部范围;任一条坏 ⇒ 整张条子作废。
+// parsedScopes parses all scopes in the grant; any bad entry voids the whole grant.
 func (g *Grant) parsedScopes() ([]autonomy.Scope, error) {
 	if g == nil {
 		return nil, fmt.Errorf("条子为空")
@@ -349,14 +367,16 @@ func (g *Grant) parsedScopes() ([]autonomy.Scope, error) {
 	return out, nil
 }
 
-// checkDangerous 判定条子范围是否命中危险名单。
-// 命中判定复用 autonomy 的公开判定入口:Classify 的第一道闸门就是危险名单,
-// 高危属性在此不参与,所以 Reason==deny 等价于命中名单。
-// 不在本包另写一份名单匹配,避免两套语义漂移。
+// checkDangerous reports whether any grant scope hits the dangerous list.
+// Matching reuses autonomy's public decision entry: Classify's first gate is the
+// dangerous list and higher-risk attributes do not participate here, so Reason==deny
+// is equivalent to a list hit. No second matcher is written in this package, to
+// avoid semantic drift between two copies.
 func checkDangerous(cfg *autonomy.Config, scopes []autonomy.Scope) error {
 	for _, sc := range scopes {
-		// 属性域必须显式赋值(契约:只有字面 "user" 才是用户域),这里取 user;
-		// 危险名单只看作用域,其余属性字段在此无关。
+		// Attributes domain must be set explicitly (contract: only the literal "user" is
+		// the user domain); use user here. The dangerous list only inspects scope; the
+		// other attribute fields are irrelevant.
 		d := cfg.Classify(sc, autonomy.Attributes{Domain: "user", Known: true})
 		if d.Reason == autonomy.ReasonDeny {
 			return fmt.Errorf("grant: 条子范围 %q 命中危险名单,拒绝授权", sc.String())
@@ -365,8 +385,9 @@ func checkDangerous(cfg *autonomy.Config, scopes []autonomy.Scope) error {
 	return nil
 }
 
-// coveredBy 判断条子范围是否落在签发者的 max_scope 内。
-// max_scope 条目按严格作用域解析;解析不了的条目当"没覆盖"(fail-closed)。
+// coveredBy reports whether the grant scope falls within the signer's max_scope.
+// max_scope entries are parsed as strict scopes; unparseable entries count as "not
+// covered" (fail-closed).
 func coveredBy(maxScope []string, sc autonomy.Scope) bool {
 	for _, raw := range maxScope {
 		pat, err := autonomy.ParseScope(raw)
@@ -380,7 +401,7 @@ func coveredBy(maxScope []string, sc autonomy.Scope) bool {
 	return false
 }
 
-// deniedSigner 判断用户是否在禁用签发者名单内。
+// deniedSigner reports whether the user is on the disabled-signer list.
 func deniedSigner(cfg *autonomy.Config, name string) bool {
 	if cfg == nil {
 		return false
@@ -393,8 +414,9 @@ func deniedSigner(cfg *autonomy.Config, name string) bool {
 	return false
 }
 
-// findSigner 找签发者:没有 = 无权签发;同名多条 = 配置非法。
-// 多条时绝不挑一条:挑首条会让后加的收紧条目静默失效(配置更严、行为更松)。
+// findSigner looks up the signer: absent = not allowed to sign; duplicate names =
+// invalid config. Never pick one among duplicates: picking the first would make a
+// later tightening entry silently ineffective (stricter config, looser behavior).
 func findSigner(cfg *autonomy.Config, name string) (autonomy.Signer, error) {
 	if cfg == nil {
 		return autonomy.Signer{}, fmt.Errorf("grant: 无权签发:用户 %q 不在签发者名单内", name)
@@ -416,8 +438,8 @@ func findSigner(cfg *autonomy.Config, name string) (autonomy.Signer, error) {
 	return found, nil
 }
 
-// validateID 校验条子 id:它会被用作文件名,所以不许带路径分隔符、控制字符
-// 或相对路径记号,否则一次越界就能把文件写到目录之外。
+// validateID checks the grant id: it is used as a file name, so path separators,
+// control characters, and relative path markers are forbidden; one escape writes outside the dir.
 func validateID(id string) error {
 	if id == "" {
 		return fmt.Errorf("为空")
@@ -439,7 +461,7 @@ func validateID(id string) error {
 	return nil
 }
 
-// parseTime 解析 RFC3339 时间并归一到 UTC。
+// parseTime parses an RFC3339 time and normalizes it to UTC.
 func parseTime(value string) (time.Time, error) {
 	if value == "" {
 		return time.Time{}, fmt.Errorf("为空")
@@ -451,7 +473,7 @@ func parseTime(value string) (time.Time, error) {
 	return t.UTC(), nil
 }
 
-// formatTime 把时间输出成 UTC RFC3339。
+// formatTime formats a time as UTC RFC3339.
 func formatTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }

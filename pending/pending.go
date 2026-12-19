@@ -1,13 +1,15 @@
-// Package pending 是第三档人工闸门的跨仓线上契约:待办(AI 写、人读)与
-// 批准记录(root 写、AI 读)的形状,以及两者共用的严格解析、序列化规范与校验。
+// Package pending defines the cross-repo wire contract for the third-tier human gate:
+// the shapes of a pending item (AI writes, human reads) and an approval record (root
+// writes, AI reads), plus their shared strict parsing, serialization rules, and validation.
 //
-// 为什么要有这个包:core 与 plugins 各持一份副本时,加一个字段要改两处,
-// 漂移了没人拦;argv 指纹与 id 派生规则也各存一份。唯一事实源放在这里,
-// 两个仓都 import 它。
+// Why this package: when core and plugins each hold a copy, adding one field requires
+// changing two places and nobody catches drift; argv fingerprint and id derivation are
+// duplicated too. The single source of truth lives here and both repos import it.
 //
-// 解析一律 fail-closed。待办落在任何本地用户可写的目录里,批准记录决定机器
-// 是否执行动作,宽松解析等于把伪造空间留给写文件的人 —— 未知键、缺失的必填项、
-// JSON 之后的残余内容都算坏文件。
+// Parsing is always fail-closed. Pending items land in directories any local user can
+// write, and approvals decide whether the machine acts; loose parsing leaves forging
+// room for whoever writes the file — unknown keys, missing required fields, and trailing
+// content after JSON are all bad files.
 package pending
 
 import (
@@ -22,12 +24,13 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/autonomy"
 )
 
-// Pending 是一份待办的线上形状(AI 写,人读)。
-// 时间字段用 time.Time,线上是 RFC3339 字符串:公开面带类型,序列化走内部
-// wire 结构体并归一到 UTC,与 grant 包同款。
+// Pending is the wire shape of a pending item (AI writes, human reads).
+// Time fields use time.Time; on the wire they are RFC3339 strings: public surface stays
+// typed, serialization goes through an internal wire struct normalized to UTC, same as grant.
 //
-// 待办里没有「请求者」字段:JSON 是自报,谁都能写;请求者的权威是待办文件的
-// stat 属主,由写批准记录的 root 侧从文件系统取,不从这份文档里读。
+// A pending item has no "requester" field: JSON is self-declared and anyone can write it;
+// requester authority is the stat owner of the pending file, read from the filesystem by
+// the root side writing the approval, never from this document.
 type Pending struct {
 	ID           string
 	Kind         string
@@ -40,22 +43,23 @@ type Pending struct {
 	ExpiresAt    time.Time
 }
 
-// Approval 是一份批准记录的线上形状(root 写,AI 读)。
+// Approval is the wire shape of an approval record (root writes, AI reads).
 type Approval struct {
 	ID         string
 	ArgvSHA256 string
-	// RequestedByUID 是「这份批准批的是谁的请求」。指针是故意的:uid 0 是 root
-	// 自己,用 0 兼任「未指定」会让「批给 root」与「没写是谁」长得一样,而这两种
-	// 的判定完全相反。解析时 nil(字段缺失)一律拒 —— 缺失不是 root。
+	// RequestedByUID is "whose request this approval grants". The pointer is deliberate:
+	// uid 0 is root itself, and using 0 for "unspecified" would make "approved for root"
+	// and "no requester written" look the same while their decisions are opposite. A nil
+	// (missing field) at parse time is always rejected — missing is not root.
 	RequestedByUID *uint32
-	// RequestedBy 只作展示(账号会改名、会被复用,uid 不会)。
+	// RequestedBy is display only (account names can change and be reused; uids cannot).
 	RequestedBy string
 	ApprovedBy  string
 	ApprovedAt  time.Time
 }
 
-// wirePending 是待办文件的 JSON 形态:时间用 RFC3339 字符串,便于人工审阅。
-// Parse 与 MarshalJSON 共用它,读写两端不另立事实源。
+// wirePending is the JSON shape of a pending file: RFC3339 times for human review.
+// Parse and MarshalJSON share it, so read and write have one source of truth.
 type wirePending struct {
 	ID           string   `json:"id"`
 	Kind         string   `json:"kind"`
@@ -68,8 +72,9 @@ type wirePending struct {
 	ExpiresAt    string   `json:"expires_at"`
 }
 
-// wireApproval 是批准记录的 JSON 形态。requested_by_uid 不加 omitempty:
-// 这个键必须恒在,写出 null 与根本没写一样都会被读侧拒,不给「省略即 root」留口子。
+// wireApproval is the JSON shape of an approval record. requested_by_uid has no
+// omitempty: the key must always be present, and writing null is rejected by the reader
+// just like omitting it, leaving no "omitted means root" loophole.
 type wireApproval struct {
 	ID             string  `json:"id"`
 	ArgvSHA256     string  `json:"argv_sha256"`
@@ -79,10 +84,11 @@ type wireApproval struct {
 	ApprovedAt     string  `json:"approved_at"`
 }
 
-// ParsePending 严格解析一份待办文件。
+// ParsePending strictly parses a pending file.
 //
-// 缺字段 / 未知键 / 尾串 / argv 不可执行 / 时间非法或倒置 / scope 形态非法 /
-// id 不过形状门,一律拒绝。待办目录对本地用户可写,宽松解析就是给伪造留门。
+// Missing fields / unknown keys / trailing tokens / non-executable argv / invalid or
+// inverted times / bad scope shape / id failing the shape gate are all rejected. The
+// pending directory is writable by local users, so loose parsing opens a forgery door.
 func ParsePending(data []byte) (*Pending, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -90,8 +96,9 @@ func ParsePending(data []byte) (*Pending, error) {
 	if err := dec.Decode(&w); err != nil {
 		return nil, fmt.Errorf("pending: 解析待办失败: %w", err)
 	}
-	// 残余内容不能用 dec.More() 判:它对紧跟的 ] / } 会返回 false,尾串就被放过了。
-	// 再解码一次拿到 io.EOF 才算 JSON 真的结束。
+	// Trailing content cannot be detected with dec.More(): it returns false for a
+	// following ] or }, letting a trailing token slip through. Decode once more and
+	// require io.EOF to know the JSON truly ended.
 	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("pending: 待办 JSON 之后有多余内容")
 	}
@@ -101,7 +108,7 @@ func ParsePending(data []byte) (*Pending, error) {
 	if missing := missingPendingFields(w); len(missing) != 0 {
 		return nil, fmt.Errorf("pending: 待办缺少必填字段 %v", missing)
 	}
-	// scope 是消费侧判定档位的产物:形态非法说明待办已被篡改或写坏。
+	// scope is the consumer-side tier decision artifact: a malformed shape means the pending item was tampered with or written wrong.
 	if _, err := autonomy.ParseScope(w.Scope); err != nil {
 		return nil, fmt.Errorf("pending: 待办 scope %q 非法: %w", w.Scope, err)
 	}
@@ -124,7 +131,7 @@ func ParsePending(data []byte) (*Pending, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pending: 待办到期时间非法: %w", err)
 	}
-	// 到期不晚于创建等于「出生即死」:这种待办不该进入人工审查队列。
+	// Expiry not later than creation means "born dead": such an item must not enter the human review queue.
 	if !expiresAt.After(createdAt) {
 		return nil, fmt.Errorf("pending: 待办到期时间 %s 不晚于创建时间 %s", expiresAt, createdAt)
 	}
@@ -141,10 +148,11 @@ func ParsePending(data []byte) (*Pending, error) {
 	}, nil
 }
 
-// ParseApproval 严格解析一份批准记录。
+// ParseApproval strictly parses an approval record.
 //
-// requested_by_uid 必须存在:读侧靠它与执行者比对,缺失时如果当成 root,
-// 就等于让所有「没写请求者」的记录对 root 的 agent 生效。
+// requested_by_uid must be present: the reader compares it with the executor; treating
+// a missing value as root would make every "no requester written" record valid for
+// root's agent.
 func ParseApproval(data []byte) (*Approval, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -181,7 +189,7 @@ func ParseApproval(data []byte) (*Approval, error) {
 	}, nil
 }
 
-// MarshalJSON 输出待办文件内容:时间恒 UTC RFC3339,与 ParsePending 互为逆运算。
+// MarshalJSON writes the pending file content: times are always UTC RFC3339, inverse of ParsePending.
 func (p Pending) MarshalJSON() ([]byte, error) {
 	w := wirePending{
 		ID:           p.ID,
@@ -201,7 +209,7 @@ func (p Pending) MarshalJSON() ([]byte, error) {
 	return data, nil
 }
 
-// MarshalJSON 输出批准记录内容:时间恒 UTC RFC3339,requested_by 为空时省略。
+// MarshalJSON writes the approval record content: times are always UTC RFC3339; requested_by is omitted when empty.
 func (a Approval) MarshalJSON() ([]byte, error) {
 	w := wireApproval{
 		ID:             a.ID,
@@ -218,7 +226,7 @@ func (a Approval) MarshalJSON() ([]byte, error) {
 	return data, nil
 }
 
-// missingPendingFields 汇总缺的必填项:一次列全比逐个报错更适合人工排查。
+// missingPendingFields collects missing required fields: listing all at once helps human triage more than failing one by one.
 func missingPendingFields(w wirePending) []string {
 	fields := []struct {
 		name  string
@@ -237,7 +245,7 @@ func missingPendingFields(w wirePending) []string {
 	return missing
 }
 
-// missingApprovalFields 汇总批准缺的必填项;requested_by_uid 单独判(见 ParseApproval)。
+// missingApprovalFields collects missing required approval fields; requested_by_uid is checked separately (see ParseApproval).
 func missingApprovalFields(w wireApproval) []string {
 	fields := []struct {
 		name  string
@@ -255,8 +263,9 @@ func missingApprovalFields(w wireApproval) []string {
 	return missing
 }
 
-// validateArgvSHA256 要求 64 位小写十六进制:大小写混写说明写侧换了实现,
-// 而消费侧按逐字比对,放过它只会让「指纹不符」在运行时才出现。
+// validateArgvSHA256 requires 64 lowercase hex characters: mixed case means the writer
+// used a different implementation, and the consumer compares verbatim; letting it pass
+// only surfaces the "fingerprint mismatch" at runtime.
 func validateArgvSHA256(value string) error {
 	if len(value) != 64 {
 		return fmt.Errorf("需 64 位十六进制, 实得 %d 位", len(value))
@@ -272,8 +281,8 @@ func validateArgvSHA256(value string) error {
 	return nil
 }
 
-// parseTime 解析 RFC3339 时间并归一到 UTC:内部比较一律在 UTC 上做,
-// 避免同一份文件因时区写法不同得到不同结论。
+// parseTime parses an RFC3339 time and normalizes to UTC: internal comparisons always
+// happen in UTC, so the same file with different timezone spellings reaches one answer.
 func parseTime(value string) (time.Time, error) {
 	if value == "" {
 		return time.Time{}, fmt.Errorf("为空")
@@ -285,7 +294,7 @@ func parseTime(value string) (time.Time, error) {
 	return t.UTC(), nil
 }
 
-// formatTime 把时间输出成 UTC RFC3339。
+// formatTime formats a time as UTC RFC3339.
 func formatTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }

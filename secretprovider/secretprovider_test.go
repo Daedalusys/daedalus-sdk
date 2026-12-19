@@ -11,10 +11,10 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/slot"
 )
 
-// secretprovider_test.go —— 钉 Ref 形状门、Secret 脱敏红线与
-// Provider 接口形状(内存 fake 静态实现,零真实后端)。
+// secretprovider_test.go — pins the Ref shape gate, Secret redaction redline, and
+// Provider interface shape (in-memory fake static implementation, zero real backends).
 
-// fakeProvider 同时充当接口形状的编译期钉子。
+// fakeProvider also serves as a compile-time pin of the interface shape.
 type fakeProvider struct{ refs map[Ref]string }
 
 func (f *fakeProvider) Scheme() string           { return "fake" }
@@ -102,7 +102,7 @@ func TestSecretRedaction(t *testing.T) {
 	if _, err := json.Marshal(map[string]any{"leak": s}); err == nil {
 		t.Fatal("MarshalJSON 必须拒绝明文序列化(框架级红线)")
 	}
-	// 整包文档也不得因引用携带 Secret 而可序列化。
+	// The whole-package doc must also not be serializable when a struct field carries Secret.
 	if _, err := json.Marshal(struct{ S Secret }{s}); err == nil {
 		t.Fatal("结构体字段序列化同样必须被拒")
 	}
@@ -116,7 +116,7 @@ func TestFakeProviderRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	p := &fakeProvider{refs: map[Ref]string{"secret://fake/token": "v1"}}
 
-	// 形状合法但 scheme 段不是本 provider:ErrSchemeMismatch(读写皆拒)。
+	// Shape-valid but scheme segment is not this provider: ErrSchemeMismatch (both read and write).
 	if _, err := p.Get(ctx, "secret://kwallet/token"); !errors.Is(err, ErrSchemeMismatch) {
 		t.Fatalf("跨 scheme 读取应回 ErrSchemeMismatch: %v", err)
 	}

@@ -1,10 +1,13 @@
-// Package i18n 提供 Go 侧本地化字符串查询,与 copilot 插件的 i18n.ts 行为对齐
-// 但实现完全独立(Go 无 import.meta.url,改用 //go:embed 把 locales/*.json 嵌入二进制)。
+// Package i18n provides Go-side localized string lookup, behavior-aligned with the
+// copilot plugin's i18n.ts but independently implemented (Go lacks import.meta.url, so
+// //go:embed embeds locales/*.json into the binary).
 //
-// 双端共享同一份扁平 JSON 格式;两侧 key 命名空间相互独立(Go 用 host.* 前缀,
-// TS 用现有扁平 key),互不重叠,漂移由 scripts/plugin-i18n-sync.sh --check-cross 守门。
-// locale 探测优先级、POSIX 解析与 fallback 链见 Detect;占位符与未命中行为见 T。
-// Init 一次定死,不做热重载;未调用时 T() lazy 触发一次,防止裸调用返回裸 key。
+// Both sides share one flat JSON format; key namespaces are independent (Go uses the
+// host.* prefix, TS uses existing flat keys), non-overlapping; drift is guarded by
+// scripts/plugin-i18n-sync.sh --check-cross. Locale detection priority, POSIX parsing,
+// and fallback chain see Detect; placeholders and miss behavior see T.
+// Init fixes state once, no hot reload; without Init, T() lazily triggers it once so a
+// bare call never returns a bare key.
 package i18n
 
 import (
@@ -23,23 +26,23 @@ var localesFS embed.FS
 
 const defaultLocale = "en_US"
 
-// placeholderRe 匹配 {0} {1} 等 printf 风格序号占位符。
+// placeholderRe matches printf-style numbered placeholders {0} {1} etc.
 var placeholderRe = regexp.MustCompile(`\{(\d+)\}`)
 
-// locales 是已加载的翻译表:外层 locale,内层 key → 译文。
+// locales is the loaded translation table: outer locale, inner key → translation.
 var (
 	localesMu sync.RWMutex
 	locales   = map[string]map[string]string{}
 )
 
-// Locale() 返回值的缓存;Init 后定死。
+// cache of the Locale() return value; fixed after Init.
 var (
 	currentMu sync.RWMutex
 	current   string
 )
 
-// Init 初始化包级 locale 状态:探测 env 并加载对应 locale json。
-// 推荐在 main 启动时调一次。多次调用安全(幂等):已初始化直接返回。
+// Init initializes package-level locale state: detects env and loads the matching locale json.
+// Recommended once at main startup. Safe to call repeatedly (idempotent): already initialized returns directly.
 func Init() {
 	currentMu.Lock()
 	defer currentMu.Unlock()
@@ -53,9 +56,9 @@ func Init() {
 	current = loc
 }
 
-// Detect 探测当前 locale(仅计算不加载):LC_ALL > LANG > "en_US"。
-// 解析 POSIX 形式:去 codeset 与 modifier("zh_CN.UTF-8" → "zh_CN",
-// "zh_CN@pinyin" → "zh_CN"),下划线保留不转连字符(与 TS 侧一致)。
+// Detect detects the current locale (computation only, no loading): LC_ALL > LANG > "en_US".
+// Parses POSIX forms: strips codeset and modifier ("zh_CN.UTF-8" → "zh_CN",
+// "zh_CN@pinyin" → "zh_CN"), keeps underscores without converting to hyphens (same as TS).
 func Detect() string {
 	raw := os.Getenv("LC_ALL")
 	if raw == "" {
@@ -75,7 +78,7 @@ func Detect() string {
 	return base
 }
 
-// Locale 返回 Init 后生效的 locale;未 Init 时返回 Detect() 结果。
+// Locale returns the locale active after Init; without Init it returns Detect()'s result.
 func Locale() string {
 	currentMu.RLock()
 	defer currentMu.RUnlock()
@@ -85,8 +88,8 @@ func Locale() string {
 	return Detect()
 }
 
-// ResetForTest 仅测试使用:清空包级 locale 状态(current 与已加载表),
-// 让下一个 Init/T 按当前 env 重新探测。生产代码绝不可调用。
+// ResetForTest is test-only: clears package-level locale state (current and loaded tables),
+// so the next Init/T re-detects from the current env. Production code must never call it.
 func ResetForTest() {
 	currentMu.Lock()
 	current = ""
@@ -96,9 +99,10 @@ func ResetForTest() {
 	localesMu.Unlock()
 }
 
-// T 按当前 locale 查 key,替换 {N} 占位符,永远不 panic:未命中 key 返回 key
-// 本身;缺参/越界/参数为 nil 的占位符替换为空串;Init 未调用则 lazy 触发一次。
-// 查找顺序:当前 locale → 语言级(zh_CN → zh)→ en_US 兜底。
+// T looks up key under the current locale, replaces {N} placeholders, and never panics:
+// a missed key returns the key itself; missing/out-of-range/nil arguments replace with
+// empty string; without Init it lazily triggers Init once.
+// Lookup order: current locale → language level (zh_CN → zh) → en_US fallback.
 func T(key string, args ...any) string {
 	currentMu.RLock()
 	loc := current
@@ -119,8 +123,8 @@ func T(key string, args ...any) string {
 	return format(msg, args...)
 }
 
-// lookup 按 fallback 链在已加载的 locale 表中查 key,必要时按链加载文件。
-// 调用方必须持有 localesMu 读锁或写锁。
+// lookup searches the loaded locale tables along the fallback chain, loading files as
+// needed. Callers must hold localesMu read or write lock.
 func lookup(loc, key string) (string, bool) {
 	for {
 		dict, ok := locales[loc]
@@ -142,7 +146,7 @@ func lookup(loc, key string) (string, bool) {
 	}
 }
 
-// loadLocale 从嵌入 FS 读 locales/<loc>.json;文件缺失或 JSON 损坏按空表处理。
+// loadLocale reads locales/<loc>.json from the embedded FS; missing file or corrupted JSON becomes an empty table.
 func loadLocale(loc string) map[string]string {
 	empty := map[string]string{}
 	data, err := localesFS.ReadFile("locales/" + loc + ".json")
@@ -156,7 +160,7 @@ func loadLocale(loc string) map[string]string {
 	return dict
 }
 
-// format 按序号替换 {N} 占位符:N 越界或参数为 nil 用空串;与 TS 侧 t() 行为一致。
+// format replaces numbered {N} placeholders: out-of-range N or nil argument becomes empty; same behavior as TS t().
 func format(msg string, args ...any) string {
 	return placeholderRe.ReplaceAllStringFunc(msg, func(m string) string {
 		n, err := strconv.Atoi(m[1 : len(m)-1])
