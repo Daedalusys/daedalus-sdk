@@ -1,5 +1,6 @@
-// dirs 解析链测试:env(绝对必填)→ 系统探测 → $HOME 兜底 → 显式错误。
-// 全部系统候选用 t.TempDir() 注入,绝不触碰真实 /var/lib/daedalus(新检出安全)。
+// dirs resolution chain tests: env (must be absolute) → system probe → $HOME fallback →
+// explicit error. All system candidates are injected via t.TempDir(), never touching the
+// real /var/lib/daedalus (safe on fresh checkouts).
 package dirs
 
 import (
@@ -9,7 +10,7 @@ import (
 	"testing"
 )
 
-// requireNoErr 是 stdlib 风格的错误断言helper。
+// requireNoErr is a stdlib-style error assertion helper.
 func requireNoErr(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -17,7 +18,7 @@ func requireNoErr(t *testing.T, err error) {
 	}
 }
 
-// mustExist 断言路径存在(目录或文件)。
+// mustExist asserts a path exists (file or directory).
 func mustExist(t *testing.T, path string) {
 	t.Helper()
 	if _, err := os.Stat(path); err != nil {
@@ -25,8 +26,8 @@ func mustExist(t *testing.T, path string) {
 	}
 }
 
-// unwritableDir 构造 mode 0500(不可写)临时目录,cleanup 恢复权限以便 TempDir 回收。
-// root 会绕过 DAC,该夹具失效时直接 skip。
+// unwritableDir creates a mode 0500 (unwritable) temp dir and restores perms in cleanup
+// so TempDir cleanup works. root bypasses DAC; skip when the fixture cannot hold.
 func unwritableDir(t *testing.T) string {
 	t.Helper()
 	if os.Geteuid() == 0 {
@@ -48,7 +49,7 @@ func unwritableDir(t *testing.T) string {
 }
 
 func TestDirs_Dir_EnvWinsWhenAbsolute(t *testing.T) {
-	// Given: env 指向一个尚不存在的绝对路径,系统候选同样可用(证明优先级)。
+	// Given: env points at a not-yet-existing absolute path and the system candidate is also usable (proves priority).
 	envDir := filepath.Join(t.TempDir(), "chosen")
 	sysDir := filepath.Join(t.TempDir(), "sys")
 	t.Setenv("TEST_DIRS_DIR", envDir)
@@ -56,7 +57,7 @@ func TestDirs_Dir_EnvWinsWhenAbsolute(t *testing.T) {
 	// When
 	got, err := Dir("TEST_DIRS_DIR", sysDir, "rel/fallback")
 
-	// Then: env 原样返回,且探测已把目录建出来;系统候选未被选。
+	// Then: env returned verbatim, and the probe created the dir; system candidate not chosen.
 	requireNoErr(t, err)
 	if got != envDir {
 		t.Fatalf("应返回 env 值 %q,实得 %q", envDir, got)
@@ -79,7 +80,7 @@ func TestDirs_Dir_EnvRelativeRejected(t *testing.T) {
 }
 
 func TestDirs_Dir_EnvEmptyRejected(t *testing.T) {
-	// Given: 变量存在但值为空("value present but not absolute")。
+	// Given: variable present but value empty ("value present but not absolute").
 	t.Setenv("TEST_DIRS_DIR", "")
 	if _, err := Dir("TEST_DIRS_DIR", filepath.Join(t.TempDir(), "sys"), "rel"); !errors.Is(err, ErrEnvNotAbsolute) {
 		t.Fatalf("空值 env 应报 ErrEnvNotAbsolute,实得: %v", err)
@@ -87,7 +88,7 @@ func TestDirs_Dir_EnvEmptyRejected(t *testing.T) {
 }
 
 func TestDirs_Dir_SystemProbeFailFallsBackToHome(t *testing.T) {
-	// Given: 系统候选不可写,HOME 指向干净临时目录。
+	// Given: system candidate unwritable, HOME points at a clean temp dir.
 	sys := unwritableDir(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -95,7 +96,7 @@ func TestDirs_Dir_SystemProbeFailFallsBackToHome(t *testing.T) {
 	// When
 	got, err := Dir("TEST_DIRS_DIR_MISSING", sys, ".local/share/daedalus/tx")
 
-	// Then: 落 $HOME 拼接目录,且目录已被探测创建。
+	// Then: lands in $HOME joined dir, and the dir was created by probing.
 	requireNoErr(t, err)
 	want := filepath.Join(home, ".local/share/daedalus/tx")
 	if got != want {
@@ -105,7 +106,7 @@ func TestDirs_Dir_SystemProbeFailFallsBackToHome(t *testing.T) {
 }
 
 func TestDirs_Dir_SystemAbsentCreated(t *testing.T) {
-	// Given: 系统候选可写(临时父目录)但自身不存在 → MkdirAll 应创建。
+	// Given: system candidate writable (temp parent) but absent itself → MkdirAll should create it.
 	sys := filepath.Join(t.TempDir(), "lib/daedalus/tx")
 
 	// When
@@ -120,14 +121,14 @@ func TestDirs_Dir_SystemAbsentCreated(t *testing.T) {
 }
 
 func TestDirs_Dir_HomeEmptyYieldsExplicitError(t *testing.T) {
-	// Given: 系统候选不可写 + HOME 置空(Failure QA 固化的复现夹具)。
+	// Given: system candidate unwritable + HOME set empty (repro fixture frozen by Failure QA).
 	sys := unwritableDir(t)
 	t.Setenv("HOME", "")
 
 	// When
 	got, err := Dir("TEST_DIRS_DIR_MISSING", sys, "rel/tx")
 
-	// Then: 显式错误,绝不静默回落 "/"。
+	// Then: explicit error, never silent fallback to "/".
 	if !errors.Is(err, ErrNoUsablePath) {
 		t.Fatalf("应报 ErrNoUsablePath,实得: %v", err)
 	}
@@ -137,7 +138,7 @@ func TestDirs_Dir_HomeEmptyYieldsExplicitError(t *testing.T) {
 }
 
 func TestDirs_Dir_BothUnwritableYieldsError(t *testing.T) {
-	// Given: 系统不可写,HOME 亦指向不可写目录。
+	// Given: system unwritable, HOME also points at an unwritable dir.
 	sys := unwritableDir(t)
 	t.Setenv("HOME", unwritableDir(t))
 
@@ -151,7 +152,7 @@ func TestDirs_Dir_BothUnwritableYieldsError(t *testing.T) {
 }
 
 func TestDirs_Dir_EnvUnusableFallsThroughChain(t *testing.T) {
-	// Given: env 为绝对但不可写(其父被 chmod 0500)→ 链继续走系统候选。
+	// Given: env is absolute but unwritable (its parent chmod 0500) → chain continues to the system candidate.
 	parent := unwritableDir(t)
 	t.Setenv("TEST_DIRS_DIR", filepath.Join(parent, "want"))
 	sys := filepath.Join(t.TempDir(), "sys")
@@ -167,7 +168,7 @@ func TestDirs_Dir_EnvUnusableFallsThroughChain(t *testing.T) {
 }
 
 func TestDirs_File_EnvWinsWhenAbsolute(t *testing.T) {
-	// Given: env 指向新目录下的文件路径,父目录尚不存在(探测需 MkdirAll 父)。
+	// Given: env points at a file path under a new dir; the parent dir does not exist yet (probing needs parent MkdirAll).
 	dir := filepath.Join(t.TempDir(), "sub")
 	envFile := filepath.Join(dir, "state.jsonl")
 	t.Setenv("TEST_DIRS_FILE", envFile)
@@ -175,7 +176,7 @@ func TestDirs_File_EnvWinsWhenAbsolute(t *testing.T) {
 	// When
 	got, err := File("TEST_DIRS_FILE", filepath.Join(t.TempDir(), "sys/state.jsonl"), "rel/state.jsonl")
 
-	// Then: 原样返回;文件本身不被创建(内容属调用方),仅父目录被探测创建。
+	// Then: returned verbatim; the file itself is not created (content belongs to the caller), only the parent dir is probed/created.
 	requireNoErr(t, err)
 	if got != envFile {
 		t.Fatalf("应返回 env 值 %q,实得 %q", envFile, got)
@@ -194,7 +195,7 @@ func TestDirs_File_EnvRelativeRejected(t *testing.T) {
 }
 
 func TestDirs_File_SystemParentUnwritableFallsBackToHome(t *testing.T) {
-	// Given: 系统文件的父目录不可写。
+	// Given: parent dir of the system file is unwritable.
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 
@@ -239,7 +240,7 @@ func TestDirs_TxRoot_HappyChain(t *testing.T) {
 	}
 	mustExist(t, got)
 
-	// 常量一致性:TxRoot 与显式 Dir(常量) 同 env 下逐字节一致。
+	// Constant consistency: TxRoot and explicit Dir(constants) are byte-identical under the same env.
 	viaConst, err := Dir(EnvTxDir, TxSystemDir, TxHomeRel)
 	requireNoErr(t, err)
 	if viaConst != got {

@@ -2,8 +2,9 @@ package pending
 
 import "testing"
 
-// id 派生规则与 plugins 现有的 pendingIDFor 逐字同款:连接顺序或取字节数一变,
-// 所有历史 id 全变,已签的批准记录会全部对不上。金样值用来钉住这一点。
+// The id derivation rule matches existing plugins pendingIDFor verbatim: changing join
+// order or byte count changes all historical ids, so signed approvals all stop matching.
+// Golden values pin this.
 func TestDeriveID_Golden(t *testing.T) {
 	const (
 		kind        = "service"
@@ -40,7 +41,7 @@ func TestDeriveID_Golden(t *testing.T) {
 	}
 }
 
-// 同一输入必须永远得到同一 id:AI 第二次对同一意图调用时靠它找到人批过的那一条。
+// The same input must always yield the same id: the AI's second call for the same intent relies on it to find the human-approved entry.
 func TestDeriveID_Stable(t *testing.T) {
 	first := DeriveID("service", "web.service", "restarted", "systemd:user:restart:web.service", 1000)
 	for i := 0; i < 3; i++ {
@@ -50,8 +51,8 @@ func TestDeriveID_Stable(t *testing.T) {
 	}
 }
 
-// 执行者必须并进派生输入:不带 uid 时两个用户对同一意图会撞同一个 id,
-// root 批一份就等于批给了所有人。
+// The executor must be part of the derivation input: without uid, two users on the same
+// intent collide on one id and one root approval would approve it for everyone.
 func TestDeriveID_SeparatesExecutors(t *testing.T) {
 	a := DeriveID("service", "web.service", "restarted", "systemd:user:restart:web.service", 1000)
 	b := DeriveID("service", "web.service", "restarted", "systemd:user:restart:web.service", 1001)
@@ -61,7 +62,7 @@ func TestDeriveID_SeparatesExecutors(t *testing.T) {
 	}
 }
 
-// id 会直接拼进文件路径,形状门必须在触路径之前挡住路径分隔符与控制字符。
+// id is joined directly into file paths, so the shape gate must block path separators and control characters before touching any path.
 func TestValidateID(t *testing.T) {
 	valid := []string{
 		"p-517e2253edd4d4a9",

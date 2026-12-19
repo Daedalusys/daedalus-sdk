@@ -1,4 +1,4 @@
-// 条子用量日志的测试:追加排他、折叠计数、损坏行 fail-closed。
+// Tests for the grant usage log: exclusive append, folded counts, and fail-closed on corrupt lines.
 package grant_test
 
 import (
@@ -16,13 +16,13 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/grant"
 )
 
-// usagePath 在临时目录里给出用量日志路径(不经 env,直接测文件语义)。
+// usagePath provides a usage log path in a temp dir (bypassing env, testing file semantics directly).
 func usagePath(t *testing.T) string {
 	t.Helper()
 	return filepath.Join(t.TempDir(), "grant-usage.jsonl")
 }
 
-// readUsageLines 读回日志行,顺带校验每行都是合法 JSON 且带 grant_id / used_at。
+// readUsageLines reads back the log lines, checking each is valid JSON with grant_id / used_at.
 func readUsageLines(t *testing.T, path string) []map[string]any {
 	t.Helper()
 	f, err := os.Open(path)
@@ -66,7 +66,7 @@ func TestUsageLogPathFor(t *testing.T) {
 	if got != want {
 		t.Fatalf("UsageLogPathFor = %q, 期望 %q", got, want)
 	}
-	// 账本按执行者分文件:两个执行者必须是两份,否则第二个用户打不开第一份。
+	// Ledgers are per executor: two executors must get two files, or the second user cannot open the first.
 	other, err := grant.UsageLogPathFor(1001)
 	if err != nil {
 		t.Fatalf("UsageLogPathFor(1001) 失败: %v", err)
@@ -179,7 +179,7 @@ func TestUsedCountsRejectsCorruptLine(t *testing.T) {
 }
 
 func TestRecordUseWaitsForExclusiveLock(t *testing.T) {
-	// 记账必须拿排他锁:否则并发写会交错出半行,折叠计数就不可信了。
+	// Recording must take an exclusive lock: otherwise concurrent writes interleave half lines and counts become untrustworthy.
 	path := usagePath(t)
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	if err := grant.RecordUse(path, "g-seed", now); err != nil {
@@ -214,8 +214,8 @@ func TestRecordUseWaitsForExclusiveLock(t *testing.T) {
 }
 
 func TestUsedCountsWaitsForExclusiveLock(t *testing.T) {
-	// 读侧同样要拿共享锁(与写侧对称):否则会读到半行。
-	// 判据是「持锁期间不完成」而不是「最后计数对」——删掉 LOCK_SH 这条才会红。
+	// The read side takes a shared lock too (symmetric with writes): otherwise it can read half a line.
+	// The criterion is "blocks while the lock is held", not "final count is right" — removing LOCK_SH must turn this red.
 	path := usagePath(t)
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	if err := grant.RecordUse(path, "g-seed", now); err != nil {
@@ -237,7 +237,7 @@ func TestUsedCountsWaitsForExclusiveLock(t *testing.T) {
 		_, err := grant.UsedCounts(path)
 		done <- err
 	}()
-	// 等 goroutine 真的起跑再开始计时,避免"还没调就超时"的假通过。
+	// Wait until the goroutine actually starts before timing, to avoid a false pass where it times out before calling.
 	<-started
 	select {
 	case err := <-done:

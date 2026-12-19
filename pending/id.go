@@ -9,20 +9,24 @@ import (
 	"strings"
 )
 
-// idPattern 是待办 id 的形状门。id 会从命令行来、会被拼进文件路径,
-// 所以只允许安全文件名字符,且首字符不能是点(堵掉 . / .. 一类相对路径记号)。
+// idPattern is the pending id shape gate. id comes from the command line and gets
+// joined into file paths, so only safe filename characters are allowed and the first
+// character cannot be a dot (blocks . / .. style relative path markers).
 var idPattern = regexp.MustCompile(`^p-[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
-// DeriveID 由意图 + 执行者 uid 派生待办 id。
+// DeriveID derives a pending id from the intent + executor uid.
 //
-// 确定性是这套机制能闭合的原因:AI 第二次对同一意图调用时不需要记住上次的 id,
-// 就能找到人批准的那一条;改动任何参数都会得到新 id,也就没有可用的批准。
+// Determinism is what closes the loop: the AI calling again for the same intent does
+// not need to remember the previous id to find the one a human approved; changing any
+// parameter yields a new id, with no usable approval.
 //
-// 执行者必须并进派生输入:两个用户的助手对同一意图会撞同一个 id,于是 root 批一份,
-// 两个人的 agent 都能用;带上执行者,批准才只对一个人成立。
+// The executor must be part of the derivation input: two users' assistants would collide
+// on the same intent and one root approval would work for both agents; including the
+// executor makes an approval valid for one person only.
 //
-// 连接顺序与取前 8 字节是跨仓契约 —— 消费侧已经按它发过 id,改了会让历史批准
-// 全部对不上,只能改派生算法以外的部分。
+// Join order and taking the first 8 bytes are a cross-repo contract — consumers have
+// already issued ids with it; changing it breaks all historical approvals, so only
+// parts outside the derivation algorithm can change.
 func DeriveID(kind, unit, desiredState, scope string, executorUID uint32) string {
 	intent := strings.Join([]string{
 		kind, unit, desiredState, scope, strconv.FormatUint(uint64(executorUID), 10),
@@ -31,7 +35,7 @@ func DeriveID(kind, unit, desiredState, scope string, executorUID uint32) string
 	return "p-" + hex.EncodeToString(sum[:8])
 }
 
-// ValidateID 是待办 id 的形状门:命令行参数触碰任何路径之前先过这道门。
+// ValidateID is the pending id shape gate: every command-line argument passes this before touching any path.
 func ValidateID(id string) error {
 	if id == "" {
 		return fmt.Errorf("待办 id 为空")

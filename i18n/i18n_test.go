@@ -2,9 +2,8 @@ package i18n
 
 import "testing"
 
-// reset 把包级状态归零(同包白盒),让每个用例从干净状态开始。
-// 调用方应先用 t.Setenv 固定 locale env 再调 reset(t.Setenv 自动
-// 注册测后恢复)。
+// reset zeros package-level state (white-box, same package) so each case starts clean.
+// Callers should fix locale env with t.Setenv before reset (t.Setenv auto-restores after test).
 func reset() {
 	currentMu.Lock()
 	current = ""
@@ -14,7 +13,7 @@ func reset() {
 	localesMu.Unlock()
 }
 
-// TestDetect_LCAllCodeset LC_ALL 带 codeset 后缀时去后缀保留语言区。
+// TestDetect_LCAllCodeset: LC_ALL with a codeset suffix drops the suffix and keeps language/region.
 func TestDetect_LCAllCodeset(t *testing.T) {
 	t.Setenv("LC_ALL", "zh_CN.UTF-8")
 	t.Setenv("LANG", "")
@@ -23,7 +22,7 @@ func TestDetect_LCAllCodeset(t *testing.T) {
 	}
 }
 
-// TestDetect_LangOnly 仅 LANG 设置时生效。
+// TestDetect_LangOnly: takes effect when only LANG is set.
 func TestDetect_LangOnly(t *testing.T) {
 	t.Setenv("LC_ALL", "")
 	t.Setenv("LANG", "en_US.UTF-8")
@@ -32,7 +31,7 @@ func TestDetect_LangOnly(t *testing.T) {
 	}
 }
 
-// TestDetect_Empty 全空 env 时兜底 en_US。
+// TestDetect_Empty: falls back to en_US when all env is empty.
 func TestDetect_Empty(t *testing.T) {
 	t.Setenv("LC_ALL", "")
 	t.Setenv("LANG", "")
@@ -41,7 +40,7 @@ func TestDetect_Empty(t *testing.T) {
 	}
 }
 
-// TestDetect_LCAllWins LC_ALL 与 LANG 同时存在时 LC_ALL 优先(POSIX 标准)。
+// TestDetect_LCAllWins: LC_ALL wins when both LC_ALL and LANG are set (POSIX standard).
 func TestDetect_LCAllWins(t *testing.T) {
 	t.Setenv("LC_ALL", "zh_CN.UTF-8")
 	t.Setenv("LANG", "en_US.UTF-8")
@@ -50,7 +49,7 @@ func TestDetect_LCAllWins(t *testing.T) {
 	}
 }
 
-// TestDetect_Modifier 验证 @modifier 去除(zh_CN@pinyin → zh_CN)。
+// TestDetect_Modifier verifies @modifier stripping (zh_CN@pinyin → zh_CN).
 func TestDetect_Modifier(t *testing.T) {
 	t.Setenv("LC_ALL", "zh_CN@pinyin")
 	t.Setenv("LANG", "")
@@ -59,7 +58,7 @@ func TestDetect_Modifier(t *testing.T) {
 	}
 }
 
-// TestT_ExactHit 精确 locale 命中(zh_CN 文件含该 key)。
+// TestT_ExactHit: exact locale hit (the zh_CN file contains this key).
 func TestT_ExactHit(t *testing.T) {
 	t.Setenv("LC_ALL", "zh_CN.UTF-8")
 	t.Setenv("LANG", "")
@@ -73,8 +72,8 @@ func TestT_ExactHit(t *testing.T) {
 	}
 }
 
-// TestT_LanguageFallback locale 文件缺失时沿 fallback 链降级:
-// fr_FR(无文件)→ fr(无文件)→ en_US 兜底命中。
+// TestT_LanguageFallback: when the locale file is missing, degrade along the fallback
+// chain: fr_FR (no file) → fr (no file) → en_US fallback hit.
 func TestT_LanguageFallback(t *testing.T) {
 	t.Setenv("LC_ALL", "fr_FR.UTF-8")
 	t.Setenv("LANG", "")
@@ -88,7 +87,7 @@ func TestT_LanguageFallback(t *testing.T) {
 	}
 }
 
-// TestT_MissReturnsKey 未命中 key 返回 key 本身,永不 panic。
+// TestT_MissReturnsKey: a missed key returns the key itself, never panics.
 func TestT_MissReturnsKey(t *testing.T) {
 	t.Setenv("LC_ALL", "zh_CN.UTF-8")
 	t.Setenv("LANG", "")
@@ -99,7 +98,7 @@ func TestT_MissReturnsKey(t *testing.T) {
 	}
 }
 
-// TestT_Placeholders 占位符 {0} {1} 按序号替换;缺参清空。
+// TestT_Placeholders: {0} {1} placeholders replaced by index; missing args clear them.
 func TestT_Placeholders(t *testing.T) {
 	t.Setenv("LC_ALL", "zh_CN.UTF-8")
 	t.Setenv("LANG", "")
@@ -113,7 +112,7 @@ func TestT_Placeholders(t *testing.T) {
 	}
 }
 
-// TestT_LazyInit 未调 Init 直接 T():lazy 触发一次 Init,仍能命中。
+// TestT_LazyInit: calling T() without Init lazily triggers Init once and still hits.
 func TestT_LazyInit(t *testing.T) {
 	t.Setenv("LC_ALL", "zh_CN.UTF-8")
 	t.Setenv("LANG", "")
@@ -123,7 +122,7 @@ func TestT_LazyInit(t *testing.T) {
 	}
 }
 
-// TestT_NilArg 参数为 nil 时占位符替换为空串(不 panic)。
+// TestT_NilArg: a nil argument replaces the placeholder with empty string (no panic).
 func TestT_NilArg(t *testing.T) {
 	t.Setenv("LC_ALL", "zh_CN.UTF-8")
 	t.Setenv("LANG", "")
@@ -134,7 +133,7 @@ func TestT_NilArg(t *testing.T) {
 	}
 }
 
-// TestInit_Idempotent Init 多次调用幂等:locale 定死不随 env 变化。
+// TestInit_Idempotent: Init is idempotent across calls: locale fixed, not following env changes.
 func TestInit_Idempotent(t *testing.T) {
 	t.Setenv("LC_ALL", "zh_CN.UTF-8")
 	t.Setenv("LANG", "")
@@ -146,7 +145,7 @@ func TestInit_Idempotent(t *testing.T) {
 	}
 }
 
-// TestLocale_BeforeInit 未 Init 时 Locale() 等价 Detect()。
+// TestLocale_BeforeInit: without Init, Locale() equals Detect().
 func TestLocale_BeforeInit(t *testing.T) {
 	t.Setenv("LC_ALL", "")
 	t.Setenv("LANG", "ja_JP.UTF-8")

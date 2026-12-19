@@ -12,11 +12,12 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/slot"
 )
 
-// memoryprovider_test.go —— 钉 scope 枚举、Entry 序列化形状与
-// Provider 接口形状(fake 后端:map + 独立写入时钟,过期即不存在)。
+// memoryprovider_test.go — pins the scope enum, Entry serialization shape, and
+// Provider interface shape (fake backend: map + private write clock, expired means absent).
 
-// stored 携带 provider 内部写入时间:contract 的 Entry 只有 TTL 时长,
-// 计时起点归实现私有(演示"过期即 ErrKeyNotFound"语义,不外泄到形状)。
+// stored carries the provider-internal write time: the contract Entry has only the TTL
+// duration, and the timing origin belongs to the implementation (demonstrates "expired
+// means ErrKeyNotFound" semantics without leaking into the shape).
 type stored struct {
 	entry Entry
 	setAt time.Time

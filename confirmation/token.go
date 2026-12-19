@@ -8,53 +8,58 @@ import (
 	"time"
 )
 
-// ConfirmTokenTTL 是确认令牌的有效期;过期后即使未消费也不可再用。
-// 导出为常量便于调用方(blueprint 薄包装、policy.toml drift 校验)引用。
+// ConfirmTokenTTL is the confirmation token lifetime; after expiry it is unusable even
+// if unconsumed. Exported so callers (blueprint thin wrapper, policy.toml drift check) can reference it.
 const ConfirmTokenTTL = 15 * time.Minute
 
-// ConfirmToken 是确认令牌的对外凭证形态。
+// ConfirmToken is the external credential shape of a confirmation token.
 //
-// Token 单次有效,校验通过后即失效;SubjectID/Expires 是对外展示形态,
-// 权威状态以本包签发登记表为准,自报字段既不能伪造配对也不能放宽有效期。
+// Token is single-use and invalidated once verified; SubjectID/Expires are display
+// fields; authoritative state is this package's issuance registry, and self-reported
+// fields can neither forge pairing nor extend validity.
 type ConfirmToken struct {
-	// Token 是 32 字节 crypto/rand 随机数的十六进制编码(不可预测)。
+	// Token is the hex encoding of 32 bytes from crypto/rand (unpredictable).
 	Token string
-	// SubjectID 是被本令牌授权的操作对象(blueprint 的 plan_id、disk-clean
-	// 的 plan_id、organize 的 plan_id 等)。
+	// SubjectID is the operation target authorized by this token (blueprint plan_id,
+	// disk-clean plan_id, organize plan_id, etc.).
 	SubjectID string
-	// Expires 是 Unix 毫秒过期时间。
+	// Expires is the Unix millisecond expiry time.
 	Expires int64
 }
 
-// tokenRecord 是签发时固化的权威事实:subject 配对、过期时刻、是否已消费。
-// 校验只认签发记录,绝不采信令牌携带方自报的 SubjectID/Expires——
-// VerifyConfirmToken 的入参 ConfirmToken 由调用方(甚至客户端)构造,
-// 自报字段全部可伪造。
+// tokenRecord is the authoritative fact frozen at issuance: subject pairing, expiry
+// instant, and whether consumed. Verification trusts only the issuance record, never
+// the self-reported SubjectID/Expires carried by the token — the ConfirmToken argument
+// to VerifyConfirmToken is constructed by the caller (or a client), and all self-reported
+// fields are forgeable.
 type tokenRecord struct {
 	subject  string
 	expires  int64
 	consumed bool
 }
 
-// tokens 是签发登记表:GenerateConfirmToken 写入,VerifyConfirmToken 查表。
-// 进程内即可满足契约——签发(render/scan/plan)与消费(apply/clean)本就在同一
-// MCP 服务器会话内;进程重启后旧令牌查无记录即拒绝,是 fail-closed 而非缺陷
-// (用户重新生成拿新令牌)。
+// tokens is the issuance registry: GenerateConfirmToken writes it, VerifyConfirmToken
+// looks it up. In-process suffices for the contract — issuance (render/scan/plan) and
+// consumption (apply/clean) already happen in the same MCP server session; after a
+// process restart old tokens are unknown and rejected, which is fail-closed rather than
+// a defect (users regenerate to get a new token).
 //
-// 并发安全:mu 保护"查未消费 → 标记消费"的原子序列。sync.Map 的
-// Load→Store 两步非原子,并发双消费可击穿单次性——两 goroutine 同时 Load
-// 都 miss,再各自 Store,令牌被消费两次。互斥锁把检查与消费包进同一临界区,
-// 任意并发下消费至多一次。
+// Concurrency safety: mu protects the atomic "check unconsumed → mark consumed" sequence.
+// sync.Map's two-step Load→Store is not atomic, and concurrent double consumption could
+// break one-shot semantics — two goroutines both miss on Load, then both Store, and the
+// token is consumed twice. A mutex keeps check and consume in one critical section, so
+// consumption happens at most once under any concurrency.
 var tokens = struct {
 	sync.Mutex
 	m map[string]*tokenRecord
 }{m: make(map[string]*tokenRecord)}
 
-// GenerateConfirmToken 为 subjectID 生成单次有效的确认令牌,并登记签发事实。
+// GenerateConfirmToken creates a single-use confirmation token for subjectID and
+// records the issuance fact.
 //
-// Token 是 32 字节 crypto/rand 随机数的十六进制编码(不可预测);
-// Expires 是 Unix 毫秒时间戳。返回的 ConfirmToken 是对外凭证形态,
-// 权威状态以本包签发登记为准。
+// Token is the hex encoding of 32 bytes from crypto/rand (unpredictable);
+// Expires is a Unix millisecond timestamp. The returned ConfirmToken is the external
+// credential shape; authoritative state is this package's issuance registry.
 func GenerateConfirmToken(subjectID string) ConfirmToken {
 	secret := newTokenSecret()
 	now := time.Now().UnixMilli()
@@ -66,16 +71,18 @@ func GenerateConfirmToken(subjectID string) ConfirmToken {
 	return ConfirmToken{Token: secret, SubjectID: subjectID, Expires: expires}
 }
 
-// VerifyConfirmToken 校验 token 确为本包签发、subjectID 配对、未过期且未消费;
-// 成功即消费,单次有效。
+// VerifyConfirmToken verifies that token was issued by this package, matches subjectID,
+// is unexpired, and is unconsumed; success consumes it, valid once.
 //
-// 未登记的 token(伪造串、跨进程旧令牌)一律拒绝;入参 ConfirmToken 的
-// SubjectID/Expires 不作为通过依据——SubjectID 与签发登记比对,Expires 只允许
-// 把有效期往早了收(自报更早则采信自报),绝不采信"永不过期"之类的放宽。
-// 全部通过才标记消费,保证"成功即消费、单次有效"的原子语义。
+// Unregistered tokens (forged strings, old tokens from another process) are always
+// rejected; the ConfirmToken argument's SubjectID/Expires are not grounds for passing —
+// SubjectID is compared with the issuance record, and Expires can only shorten validity
+// (a self-reported earlier expiry is honored), never relax it with claims like "never
+// expires". Only when everything passes is it marked consumed, ensuring atomic
+// "success == consumed, valid once" semantics.
 //
-// 注意:明文 secret 永不进 audit log 是框架层强约束,本函数只处理令牌
-// 本身(随机串),不涉及任何 secret 真值。
+// Note: plaintext secrets never entering audit logs is a framework-level constraint;
+// this function handles only the token itself (a random string), not any secret value.
 func VerifyConfirmToken(subjectID string, tok ConfirmToken) error {
 	if tok.Token == "" {
 		return errors.New("confirmation: token 不能为空")
@@ -87,8 +94,10 @@ func VerifyConfirmToken(subjectID string, tok ConfirmToken) error {
 		return errors.New("confirmation: token 未经本进程签发(伪造或已失效)")
 	}
 	now := time.Now().UnixMilli()
-	// 过期判定以签发记录为准;自报 Expires 非零时只能提前、不能豁免过期。
-	// 记录本身过期才删条目;仅自报更早而记录未过期时保留,拒绝这一次比对。
+	// Expiry is judged from the issuance record; a non-zero self-reported Expires can
+	// only shorten, never exempt from expiry. Delete the entry only when the record
+	// itself is expired; if only the self-reported time is earlier but the record is
+	// unexpired, keep it and reject this comparison.
 	if rec.expires < now {
 		delete(tokens.m, tok.Token)
 		return errors.New("confirmation: token 已过期")
@@ -110,8 +119,8 @@ func VerifyConfirmToken(subjectID string, tok ConfirmToken) error {
 	return nil
 }
 
-// purgeExpiredTokensLocked 清理签发登记中已过期的条目(含已消费),
-// 防止长跑服务器进程里登记表无界增长。须持有 tokens.mu 调用。
+// purgeExpiredTokensLocked removes expired entries (including consumed ones) from the
+// issuance registry to prevent unbounded growth in long-running server processes. Must be called with tokens.mu held.
 func purgeExpiredTokensLocked(now int64) {
 	for secret, rec := range tokens.m {
 		if rec.expires < now {
@@ -120,14 +129,14 @@ func purgeExpiredTokensLocked(now int64) {
 	}
 }
 
-// newTokenSecret 生成 32 字节 crypto/rand 随机数的十六进制编码。
+// newTokenSecret generates the hex encoding of 32 bytes from crypto/rand.
 //
-// 使用 crypto/rand 而非 math/rand,保证令牌不可预测
-// (确认令牌是安全敏感凭证,不能用可预测的伪随机数)。
+// Uses crypto/rand rather than math/rand to keep tokens unpredictable
+// (confirmation tokens are security-sensitive credentials; predictable PRNGs are unusable).
 func newTokenSecret() string {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
-		// crypto/rand 失败意味着系统熵源故障,panic(fail-closed)。
+		// crypto/rand failure means the system entropy source is broken: panic (fail-closed).
 		panic("confirmation: crypto/rand 读取失败: " + err.Error())
 	}
 	return hex.EncodeToString(b)

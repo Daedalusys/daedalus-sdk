@@ -1,5 +1,5 @@
-// pkgquery 的行为测试:全部经由 ExecRunner 注入完成,
-// 不依赖开发机上的 rpm/dnf;断言错误串与 pkg_server.py 逐字一致。
+// Behavior tests for pkgquery: all through ExecRunner injection, with no rpm/dnf
+// dependency on dev machines; error strings match pkg_server.py verbatim.
 package pkgquery
 
 import (
@@ -10,14 +10,14 @@ import (
 	"testing"
 )
 
-// —— 测试替身:记录调用序列并按脚本返回结果 ——
+// --- Test doubles: record the call sequence and return scripted results ---
 
 type recordedCall struct {
 	name string
 	args []string
 }
 
-// scriptedRunner 依次弹出 steps 中的脚本结果;耗尽后重复最后一步。
+// scriptedRunner pops steps in order; after exhaustion it repeats the last step.
 type scriptedRunner struct {
 	calls []recordedCall
 	steps []scriptStep
@@ -27,7 +27,7 @@ type scriptedRunner struct {
 type scriptStep struct {
 	stdout, stderr string
 	code           int
-	err            error // 非 nil 表示"进程无法启动"(py 异常路径)
+	err            error // non-nil means "process cannot start" (Python exception path)
 }
 
 func newRunner(steps ...scriptStep) *scriptedRunner {
@@ -43,7 +43,7 @@ func (r *scriptedRunner) run(_ context.Context, name string, args []string) (str
 	return step.stdout, step.stderr, step.code, step.err
 }
 
-// wantCalls 断言调用序列(命令 + argv)逐字一致。
+// wantCalls asserts the call sequence (command + argv) verbatim.
 func (r *scriptedRunner) wantCalls(t *testing.T, want ...[]string) {
 	t.Helper()
 	if len(r.calls) != len(want) {
@@ -59,16 +59,16 @@ func (r *scriptedRunner) wantCalls(t *testing.T, want ...[]string) {
 
 var spawnErr = errors.New(`exec: "rpm": executable file not found in $PATH`)
 
-// —— 注入与校验(镜像 py 版 ValueError)——
+// --- Injection and validation (mirrors Python ValueError) ---
 
 func TestSanitize_RejectsInjectionAndEmpty(t *testing.T) {
 	cases := []struct {
 		in   string
-		want string // 期望错误消息(与 py 版逐字对齐)
+		want string // expected error message (verbatim-aligned with Python)
 	}{
 		{";rm -rf", "Invalid package name or pattern: ;rm -rf"},
 		{"", "Package name/pattern cannot be empty."},
-		{"   ", "Package name/pattern cannot be empty."}, // py strip 后为空
+		{"   ", "Package name/pattern cannot be empty."}, // empty after Python strip
 		{"bash;id", "Invalid package name or pattern: bash;id"},
 		{"a|b", "Invalid package name or pattern: a|b"},
 		{"$(evil)", "Invalid package name or pattern: $(evil)"},
@@ -76,9 +76,9 @@ func TestSanitize_RejectsInjectionAndEmpty(t *testing.T) {
 		{"/etc/shadow", "Invalid package name or pattern: /etc/shadow"},
 		{"a\x00b", "Invalid package name or pattern: a\x00b"},
 		{"back`tick", "Invalid package name or pattern: back`tick"},
-		// 前导 `-` 守门:合法包名语法不存在前导中划线,`--queryall`/`-qa` 之类
-		// 会被 rpm/dnf 解析成选项旗标(argv 注入),必须在源头拒绝,
-		// 且配合 exec 处的 `--` 分隔符构成双保险。
+		// Leading `-` gate: no legal package name has a leading hyphen; `--queryall`/`-qa`
+		// etc. would be parsed by rpm/dnf as option flags (argv injection), so reject at
+		// the source, paired with the `--` separator at exec as double protection.
 		{"-erase", "Invalid package name or pattern: -erase"},
 		{"--queryall", "Invalid package name or pattern: --queryall"},
 		{"-qa *", "Invalid package name or pattern: -qa *"},
@@ -92,7 +92,7 @@ func TestSanitize_RejectsInjectionAndEmpty(t *testing.T) {
 }
 
 func TestSanitize_AcceptsLegalCharset(t *testing.T) {
-	// 字符集 [a-zA-Z0-9_-.:*+] 全族覆盖。
+	// Full coverage of the character set [a-zA-Z0-9_-.:*+].
 	for _, s := range []string{"kernel", "python3", "systemd-libs-252.1.el9.x86_64", "foo*bar", "podman:latest", "c++", "under_score", "a:b+c*d-e.f"} {
 		got, err := sanitizeQuery(s)
 		if err != nil || got != s {
@@ -113,14 +113,14 @@ func TestDnfQuery_RpmHitWhenInstalled(t *testing.T) {
 	if want := ":bash-5.2.15-5.el9.x86_64\nRelease : 5"; got != want {
 		t.Errorf("结果 = %q, want %q(strip 后逐字)", got, want)
 	}
-	// argv 直发、无 shell 包装:精确断言。
+	// argv sent directly, no shell wrapper: exact assertion.
 	r.wantCalls(t, []string{"rpm", "-q", "--info", "--", "bash"})
 }
 
 func TestDnfQuery_FallbackToDnfWhenRpmMiss(t *testing.T) {
 	r := newRunner(
-		scriptStep{stderr: "package nope not installed\n", code: 1}, // rpm 退出码非 0
-		scriptStep{stdout: "nope-1.0-1  @baseos\n"},                 // dnf 命中
+		scriptStep{stderr: "package nope not installed\n", code: 1}, // rpm exit code non-zero
+		scriptStep{stdout: "nope-1.0-1  @baseos\n"},                 // dnf hit
 	)
 	svc := NewService(r.run)
 	got, err := svc.DnfQuery(context.Background(), "nope")
@@ -130,7 +130,7 @@ func TestDnfQuery_FallbackToDnfWhenRpmMiss(t *testing.T) {
 	if want := "nope-1.0-1  @baseos"; got != want {
 		t.Errorf("回退结果 = %q, want %q", got, want)
 	}
-	// 回退序列:rpm 先、dnf 后,argv 逐字。
+	// Fallback sequence: rpm first, dnf second, argv verbatim.
 	r.wantCalls(t,
 		[]string{"rpm", "-q", "--info", "--", "nope"},
 		[]string{"dnf", "repoquery", "--info", "--", "nope"},
@@ -138,7 +138,7 @@ func TestDnfQuery_FallbackToDnfWhenRpmMiss(t *testing.T) {
 }
 
 func TestDnfQuery_FallbackWhenRpmZeroButEmptyStdout(t *testing.T) {
-	// 条件是 returncode==0 AND stdout 非空:零码空输出同样落回退。
+	// Condition is returncode==0 AND stdout non-empty: zero exit with empty output also falls back.
 	r := newRunner(
 		scriptStep{stdout: "", code: 0},
 		scriptStep{stdout: "hit\n", code: 0},
@@ -161,14 +161,14 @@ func TestDnfQuery_NotFoundInBoth(t *testing.T) {
 	)
 	svc := NewService(r.run)
 	got, _ := svc.DnfQuery(context.Background(), "ghost")
-	// 逐字外壳 + stderr strip。
+	// Verbatim wrapper + stderr strip.
 	if want := "Package 'ghost' not found locally or in repositories. No match found."; got != want {
 		t.Errorf("未命中串 = %q,\nwant         %q", got, want)
 	}
 }
 
 func TestDnfQuery_NotFoundWithEmptyStderrCollapsesSpace(t *testing.T) {
-	// 末尾的 `.strip()` 把 "repositories. " 的悬空空格收敛掉。
+	// Trailing `.strip()` collapses the dangling space in "repositories. ".
 	r := newRunner(
 		scriptStep{code: 1},
 		scriptStep{code: 1, stderr: ""},
@@ -181,7 +181,7 @@ func TestDnfQuery_NotFoundWithEmptyStderrCollapsesSpace(t *testing.T) {
 }
 
 func TestDnfQuery_RpmSpawnErrorSkipsDnfFallback(t *testing.T) {
-	// rpm 启动异常直接 return,不会走到 dnf(等价行为关键测试)。
+	// rpm spawn error returns directly without dnf (key equivalent-behavior test).
 	r := newRunner(scriptStep{err: spawnErr})
 	svc := NewService(r.run)
 	got, err := svc.DnfQuery(context.Background(), "bash")
@@ -191,7 +191,7 @@ func TestDnfQuery_RpmSpawnErrorSkipsDnfFallback(t *testing.T) {
 	if !strings.HasPrefix(got, "Error executing rpm query: ") || !strings.Contains(got, "rpm") {
 		t.Errorf("rpm 启动失败串 = %q, want 前缀 %q", got, "Error executing rpm query: ")
 	}
-	r.wantCalls(t, []string{"rpm", "-q", "--info", "--", "bash"}) // 仅一次,无 dnf
+	r.wantCalls(t, []string{"rpm", "-q", "--info", "--", "bash"}) // only once, no dnf
 }
 
 func TestDnfQuery_DnfSpawnError(t *testing.T) {
@@ -248,7 +248,7 @@ func TestDnfListInstalled_EmptyOutputReturnsEmptyList(t *testing.T) {
 }
 
 func TestDnfListInstalled_NonZeroExitIsSingleErrorElement(t *testing.T) {
-	// 错误以单元素列表返回而非异常。
+	// Errors return as a single-element list rather than an exception.
 	r := newRunner(scriptStep{code: 2, stderr: "rpm: bad pattern\n"})
 	svc := NewService(r.run)
 	got, err := svc.DnfListInstalled(context.Background(), "*")
@@ -270,7 +270,7 @@ func TestDnfListInstalled_SpawnError(t *testing.T) {
 }
 
 func TestDnfListInstalled_RejectsEmptyPattern(t *testing.T) {
-	// 显式空 pattern(客户端传 "")必须走 py 空名拒绝,而不是默认 "*"。
+	// An explicit empty pattern (client sends "") must hit Python empty-name rejection, not default to "*".
 	svc := NewService(newRunner(scriptStep{}).run)
 	_, err := svc.DnfListInstalled(context.Background(), "")
 	if err == nil || err.Error() != "Package name/pattern cannot be empty." {

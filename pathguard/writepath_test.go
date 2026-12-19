@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// withAllowed 临时替换 AllowedDirs,测试结束还原(全局变量的唯一安全用法)。
+// withAllowed temporarily replaces AllowedDirs and restores it after the test (the only safe use of the global).
 func withAllowed(t *testing.T, dirs ...string) {
 	t.Helper()
 	orig := append([]string(nil), AllowedDirs...)
@@ -15,11 +15,12 @@ func withAllowed(t *testing.T, dirs ...string) {
 	t.Cleanup(func() { WithAllowedDirs(orig) })
 }
 
-// 二档的核心承诺:即便白名单被放宽到含 /etc,敏感文件与只读系统目录仍必须拒写。
-// 这正是 fs.write_file 今天缺失的防线。
+// The core second-tier promise: even if the allowlist is widened to include /etc,
+// sensitive files and read-only system dirs must still be refused writes. This is
+// exactly the defense fs.write_file lacks today.
 func TestValidateWritePath_RejectsSensitiveEvenWhenAllowed(t *testing.T) {
 	tmp := t.TempDir()
-	// 造出真实存在的敏感目标,好让 EvalSymlinks 通过——二档要在 realpath 之后才判定。
+	// Create real existing sensitive targets so EvalSymlinks passes — the second tier decides only after realpath.
 	sudoersD := filepath.Join(tmp, "sudoers.d")
 	if err := os.MkdirAll(sudoersD, 0o755); err != nil {
 		t.Fatal(err)
@@ -29,12 +30,13 @@ func TestValidateWritePath_RejectsSensitiveEvenWhenAllowed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 白名单放宽到含该前缀(模拟运维自定义 policy 把 /etc 加进来)。
+	// Widen the allowlist to include this prefix (simulating ops adding /etc via custom policy).
 	withAllowed(t, "/tmp", "/etc", "/proc")
 
-	// 直接对 /etc 下的真实敏感面断言:若该路径在本机不存在,EvalSymlinks 会先失败,
-	// 也是"拒",但那验的不是二档本身。故用 forbiddenWritePatterns 的语义做等价断言:
-	// 只要路径解析后落在禁止清单内,就必须拒。
+	// Assert directly against the real sensitive surface under /etc: if the path is
+	// absent on this host EvalSymlinks fails first, which is also "reject" but does not
+	// test the second tier itself. So use an equivalent assertion based on
+	// forbiddenWritePatterns semantics: any path resolving into the forbidden list must be rejected.
 	for _, p := range []string{"/etc/shadow", "/etc/passwd", "/etc/sudoers", "/etc/pam.d/common-auth"} {
 		if _, err := ValidateWritePath(p); err == nil {
 			t.Fatalf("放宽白名单到含 /etc 后,%s 仍必须被二档拒绝", p)
@@ -49,7 +51,7 @@ func TestValidateWritePath_RejectsSensitiveEvenWhenAllowed(t *testing.T) {
 	}
 }
 
-// 正常写路径不能被收紧:白名单内的普通文件仍须通过。
+// Normal write paths must not be tightened: ordinary files inside the allowlist must still pass.
 func TestValidateWritePath_AllowsNormalTargets(t *testing.T) {
 	tmp := t.TempDir()
 	target := filepath.Join(tmp, "ok.txt")

@@ -1,7 +1,7 @@
-// state 包测试:全部经 t.Setenv(DAEDALUS_STATE_PATH, 临时目录) 隔离,
-// 绝不触碰真实 /var/lib/daedalus。
-// 唯一例外是兜底测试:它验证的正是 dirs 解析链在 env/系统候选均不可写时
-// 落 $HOME 的行为,夹具带 root DAC 绕过 skip 守卫。
+// Package state tests: all isolated via t.Setenv(DAEDALUS_STATE_PATH, temp dir), never
+// touching the real /var/lib/daedalus. The one exception is the fallback test, which
+// verifies dirs' resolution chain landing at $HOME when env/system candidates are
+// unwritable; its fixture carries a root DAC bypass skip guard.
 package state
 
 import (
@@ -19,7 +19,7 @@ import (
 
 var baseTime = time.Date(2026, 9, 6, 12, 0, 0, 0, time.UTC)
 
-// newStateFile 把状态文件钉到测试私有临时目录(env 覆盖即链首候选)。
+// newStateFile pins the state file to a private temp dir for tests (env override is the first chain candidate).
 func newStateFile(t *testing.T) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "state.jsonl")
@@ -27,8 +27,8 @@ func newStateFile(t *testing.T) string {
 	return p
 }
 
-// mustLog 写一条 service 观测;helper 可能被并发 goroutine 调用,
-// 故用 Errorf(非 Fatalf),失败由后续断言兜住。
+// mustLog writes one service observation; helpers may be called from concurrent goroutines,
+// so use Errorf (not Fatalf), with failures caught by later assertions.
 func mustLog(t *testing.T, kind, name string, at time.Time, payload string) {
 	t.Helper()
 	err := Log(StateEntry{Kind: kind, Name: name, ObservedAt: at, Payload: json.RawMessage(payload)})
@@ -38,7 +38,7 @@ func mustLog(t *testing.T, kind, name string, at time.Time, payload string) {
 }
 
 func TestState_DefaultPathDelegatesEnv(t *testing.T) {
-	// Given: env 覆盖指向临时文件。When: DefaultPath。Then: 原样透传 dirs.StateFile()。
+	// Given: env override points at a temp file. When: DefaultPath. Then: pass through dirs.StateFile() verbatim.
 	p := newStateFile(t)
 	got, err := DefaultPath()
 	if err != nil {
@@ -51,7 +51,7 @@ func TestState_DefaultPathDelegatesEnv(t *testing.T) {
 
 func TestState_RoundTrip(t *testing.T) {
 	newStateFile(t)
-	// Given: 按时间升序追加 5 条观测。
+	// Given: append 5 observations in ascending time order.
 	want := make([]StateEntry, 0, 5)
 	for i := 0; i < 5; i++ {
 		e := StateEntry{
@@ -63,13 +63,13 @@ func TestState_RoundTrip(t *testing.T) {
 		want = append(want, e)
 	}
 
-	// When: 零值 since 全量读。
+	// When: zero-value since reads everything.
 	got, err := Read(time.Time{})
 	if err != nil {
 		t.Fatalf("Read 报错: %v", err)
 	}
 
-	// Then: 条数、字段、ObservedAt 升序逐条一致。
+	// Then: count, fields, and ObservedAt ascending order match one by one.
 	if len(got) != 5 {
 		t.Fatalf("应读到 5 条,实得 %d", len(got))
 	}
@@ -91,13 +91,13 @@ func TestState_RoundTrip(t *testing.T) {
 
 func TestState_LogLineShape(t *testing.T) {
 	p := newStateFile(t)
-	// Given: 非 UTC 时区 + 纳秒 + 含 HTML 敏感字符的载荷。
+	// Given: non-UTC timezone + nanoseconds + payload with HTML-sensitive characters.
 	loc := time.FixedZone("CST", 8*60*60)
 	at := time.Date(2026, 9, 6, 12, 5, 6, 123456789, loc)
 	mustLog(t, "service", "x.service", at, `{"tag":"<b>&","i": 1}`)
 
-	// Then: 单行 = compact JSON + \n;ObservedAt 归一 UTC RFC3339Nano;
-	// 载荷紧凑且不做 HTML 二次转义(SetEscapeHTML(false))。
+	// Then: single line = compact JSON + \n; ObservedAt normalized to UTC RFC3339Nano;
+	// payload compact and without secondary HTML escaping (SetEscapeHTML(false)).
 	raw, err := os.ReadFile(p)
 	if err != nil {
 		t.Fatalf("读原始文件失败: %v", err)
@@ -114,13 +114,13 @@ func TestState_ReadSince(t *testing.T) {
 		mustLog(t, "service", fmt.Sprintf("u%d.service", i), baseTime.Add(time.Duration(i)*time.Second), `{}`)
 	}
 
-	// Given: since = 第 3 条(t+2s)。When: Read(since)。
+	// Given: since = 3rd entry (t+2s). When: Read(since).
 	got, err := Read(baseTime.Add(2 * time.Second))
 	if err != nil {
 		t.Fatalf("Read 报错: %v", err)
 	}
 
-	// Then: >= since 边界含等号,过滤后为 u2..u4 共 3 条。
+	// Then: >= since is inclusive, filtered result is u2..u4, 3 entries.
 	if len(got) != 3 || got[0].Name != "u2.service" {
 		t.Fatalf("since 过滤结果不符: %d 条,首条 %+v", len(got), got)
 	}
@@ -128,8 +128,8 @@ func TestState_ReadSince(t *testing.T) {
 
 func TestState_LatestByKindNewestWins(t *testing.T) {
 	newStateFile(t)
-	// Given: append-only 混序夹具 —— a 两次观测(后者更新)、b 一次、
-	// package/a 与 a 同名不同 kind(必须不串扰)。
+	// Given: append-only out-of-order fixture — a observed twice (later is newer), b once,
+	// package/a shares name with a under a different kind (must not interfere).
 	mustLog(t, "service", "a.service", baseTime, `{"v":1}`)
 	mustLog(t, "service", "b.service", baseTime.Add(time.Second), `{"v":1}`)
 	mustLog(t, "package", "a.service", baseTime.Add(2*time.Second), `{"v":9}`)
@@ -139,7 +139,7 @@ func TestState_LatestByKindNewestWins(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LatestByKind 报错: %v", err)
 	}
-	// Then: 每 Name 保最新一条,按 name 字典序,package 条目不出现。
+	// Then: keep newest per Name, sorted lexically by name, package entry absent.
 	if len(got) != 2 || got[0].Name != "a.service" || got[1].Name != "b.service" {
 		t.Fatalf("结果集不符: %+v", got)
 	}
@@ -156,18 +156,19 @@ func TestState_LatestByKindNewestWins(t *testing.T) {
 func TestState_TolerantReaderSkipsMalformed(t *testing.T) {
 	p := newStateFile(t)
 	mustLog(t, "service", "ok1", baseTime, `{}`)
-	// Given: 文件中部注入各类坏行(非法 JSON / 截断对象 / 空行 / 合法 JSON 非对象 /
-	// 时间字段类型错),均须被容忍跳过。
+	// Given: inject every kind of bad line in the middle of the file (invalid JSON /
+	// truncated object / empty line / valid JSON non-object / wrong time field type);
+	// all must be tolerated and skipped.
 	f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		t.Fatalf("追加夹具失败: %v", err)
 	}
 	for _, junk := range []string{
 		"not-json\n",
-		`{"kind":"broken` + "\n", // 截断对象(带换行定界)
-		"\n",                     // 空行
-		"[1,2]\n",                // 合法 JSON,非对象
-		`{"kind":"svc","observed_at":"nope"}` + "\n", // 字段类型错
+		`{"kind":"broken` + "\n", // truncated object (newline-delimited)
+		"\n",                     // empty line
+		"[1,2]\n",                // valid JSON, non-object
+		`{"kind":"svc","observed_at":"nope"}` + "\n", // wrong field type
 	} {
 		if _, err := f.WriteString(junk); err != nil {
 			t.Fatalf("写入夹具失败: %v", err)
@@ -177,7 +178,7 @@ func TestState_TolerantReaderSkipsMalformed(t *testing.T) {
 		t.Fatalf("关闭夹具失败: %v", err)
 	}
 	mustLog(t, "service", "ok2", baseTime.Add(time.Second), `{}`)
-	// 末行合法但**无尾随换行**(文件 EOF 定界,ReadBytes 的 EOF 分支)。
+	// Final line valid but **without trailing newline** (EOF-delimited; ReadBytes EOF branch).
 	tail, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		t.Fatalf("追加末行夹具失败: %v", err)
@@ -189,7 +190,7 @@ func TestState_TolerantReaderSkipsMalformed(t *testing.T) {
 		t.Fatalf("关闭末行夹具失败: %v", err)
 	}
 
-	// When: 容错读。Then: 仅 3 条合法在场且顺序正确。
+	// When: tolerant read. Then: only the 3 valid entries present, in order.
 	got, err := Read(time.Time{})
 	if err != nil {
 		t.Fatalf("单行损坏绝不应让 Read 报错: %v", err)
@@ -203,8 +204,9 @@ func TestState_TolerantReaderSkipsMalformed(t *testing.T) {
 	}
 }
 
-// systemStateUsable 探测宿主系统态候选(/var/lib/daedalus)是否可写。
-// 非 root 的正常宿主上必为 false;若某主机真可写,兜底夹具不成立 → 调用方 skip。
+// systemStateUsable probes whether the host system-state candidate (/var/lib/daedalus)
+// is writable. On a normal non-root host it must be false; if writable, the fallback
+// fixture is invalid → caller skips.
 func systemStateUsable() bool {
 	dir := filepath.Dir(dirs.StateSystemFile)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -220,7 +222,7 @@ func systemStateUsable() bool {
 }
 
 func TestState_FallbackToHomeWhenPrimaryUnwritable(t *testing.T) {
-	// Given: root 绕过 DAC(chmod 夹具失效)→ skip;宿主系统态候选意外可写 → skip。
+	// Given: root bypasses DAC (chmod fixture ineffective) → skip; host system-state candidate unexpectedly writable → skip.
 	if os.Geteuid() == 0 {
 		t.Skip("root 绕过 DAC 权限位,不可写夹具不适用")
 	}
@@ -236,11 +238,11 @@ func TestState_FallbackToHomeWhenPrimaryUnwritable(t *testing.T) {
 	if err := os.Chmod(ro, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(ro, 0o700) }) // 恢复权限以便 TempDir 回收
-	// env 主候选存在但父目录不可写 → dirs 链下探系统候选(不可写)→ 落 $HOME。
+	t.Cleanup(func() { _ = os.Chmod(ro, 0o700) }) // restore perms so TempDir cleanup can remove it
+	// env primary candidate exists but parent dir unwritable → dirs chain probes system candidate (unwritable) → lands at $HOME.
 	t.Setenv(dirs.EnvStatePath, filepath.Join(ro, "state.jsonl"))
 
-	// When: 路径解析 + 一次真实写入读回。
+	// When: path resolution + one real write and read back.
 	want := filepath.Join(home, dirs.StateHomeRel)
 	got, err := DefaultPath()
 	if err != nil {
@@ -264,7 +266,7 @@ func TestState_FallbackToHomeWhenPrimaryUnwritable(t *testing.T) {
 
 func TestState_ConcurrentWrites(t *testing.T) {
 	p := newStateFile(t)
-	// Given: 10 个 goroutine 并发 Log 互异条目(flock LOCK_EX 串行化写入)。
+	// Given: 10 goroutines concurrently Log distinct entries (flock LOCK_EX serializes writes).
 	var wg sync.WaitGroup
 	for i := 0; i < 10; i++ {
 		wg.Add(1)
@@ -276,7 +278,7 @@ func TestState_ConcurrentWrites(t *testing.T) {
 	}
 	wg.Wait()
 
-	// Then: 10 条全部在场,无丢失、无交错坏行(flock 无丢失写证明)。
+	// Then: all 10 entries present, no loss, no interleaved corrupt lines (flock no-lost-write proof).
 	raw, err := os.ReadFile(p)
 	if err != nil {
 		t.Fatalf("读文件失败: %v", err)
@@ -300,8 +302,6 @@ func TestState_ConcurrentWrites(t *testing.T) {
 	}
 }
 
-// === 轮转适配(2026-10-14 audit-state-rotation) ===
-
 func stEntry(i int) StateEntry {
 	return StateEntry{
 		Kind:       "k",
@@ -311,13 +311,14 @@ func stEntry(i int) StateEntry {
 	}
 }
 
-// TestStateLog_RotatesAndReadCrossesGenerations 确定性触发一次轮转(size>cap 后
-// rename 成 .1),再验证 Read 跨 .1 + 活跃连续,不出现"写过的读不到"空窗。
+// TestStateLog_RotatesAndReadCrossesGenerations deterministically triggers one rotation
+// (rename to .1 once size>cap), then verifies Read spans .1 + active continuously,
+// with no "written but unreadable" window.
 func TestStateLog_RotatesAndReadCrossesGenerations(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "state.jsonl")
 	t.Setenv("DAEDALUS_STATE_PATH", path)
-	SetMaxSizeBytes(0) // 复位到默认大阈值(4 条不触发)
+	SetMaxSizeBytes(0) // reset to default large threshold (4 entries do not trigger)
 	t.Cleanup(func() { SetMaxSizeBytes(0) })
 
 	for i := 0; i < 4; i++ {
@@ -325,7 +326,7 @@ func TestStateLog_RotatesAndReadCrossesGenerations(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	SetMaxSizeBytes(1) // 下一次写触发轮转
+	SetMaxSizeBytes(1) // next write triggers rotation
 	if err := Log(stEntry(4)); err != nil {
 		t.Fatal(err)
 	}
@@ -341,8 +342,8 @@ func TestStateLog_RotatesAndReadCrossesGenerations(t *testing.T) {
 	}
 }
 
-// TestStateRead_ActiveMissingWithPrevGen:活跃缺失(刚轮转窗口)+ .1 存在时,
-// Read 退化只读 .1,不返回空(避免 drift 假阳性)。
+// TestStateRead_ActiveMissingWithPrevGen: when active is missing (just-rotated window) and
+// .1 exists, Read degrades to reading only .1 and does not return empty (avoids a drift false positive).
 func TestStateRead_ActiveMissingWithPrevGen(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "state.jsonl")

@@ -1,10 +1,12 @@
-// Package pkgquery 是软件包只读查询逻辑的 Go 移植,规格源为
-// daedalus/files/system/opt/daedalus/servers/pkg_server.py(Python 参考实现)。
-// 包名白名单正则、拒绝文案、dnf_query 回退序列与 dnf_list_installed 的行
-// 处理逐条对齐 py 版(细节见各函数文档)。
+// Package pkgquery is a Go port of the software-package read-only query logic, with
+// its spec source at daedalus/files/system/opt/daedalus/servers/pkg_server.py (Python
+// reference). The package-name allowlist regex, rejection messages, dnf_query fallback
+// sequence, and dnf_list_installed line handling match the Python version entry by entry
+// (details in each function's doc).
 //
-// 可测性:一切外部命令执行经由 ExecRunner 注入,开发机没有 rpm/dnf
-// 也能对回退序列与错误文案做确定性单测。
+// Testability: all external command execution is injected through ExecRunner, so
+// deterministic unit tests of fallback sequence and error messages run without rpm/dnf
+// on dev machines.
 package pkgquery
 
 import (
@@ -19,30 +21,34 @@ import (
 	"time"
 )
 
-// execTimeout 是 Go 侧新增的防御性超时(py 版对挂死进程会无限等待):
-// 只影响异常挂死路径,不改变任何成功路径的行为。
+// execTimeout is a defensive timeout added on the Go side (the Python version waits
+// forever on a hung process): affects only hung abnormal paths, never successful behavior.
 const execTimeout = 30 * time.Second
 
-// packagePattern 允许的软件包名称模式,防命令行参数注入。首字符类刻意排除
-// `-`:其余字符集中 `-` 合法(nss-pam-ldapd 等真名大量含中划线),但**前导**
-// `-` 会让 `rpm -q --info <name>` / `dnf repoquery` 把包名解析成选项旗标
-// (`--queryall`、`-qa` 之类),即 argv 注入——包名/glob 语法上不存在前导 `-`,
-// 在源头直接拒绝比 exec 处补 `--` 分隔符更强(fail-closed, 注入串根本不进 argv)。
+// packagePattern is the allowed package-name pattern, preventing command-line argument
+// injection. The first character class deliberately excludes `-`: later characters
+// allow `-` (many real names like nss-pam-ldapd contain hyphens), but a **leading**
+// `-` makes `rpm -q --info <name>` / `dnf repoquery` parse the name as an option flag
+// (`--queryall`, `-qa` etc.), i.e. argv injection — leading `-` does not exist in
+// package syntax, so rejecting at the source is stronger than adding a `--` separator
+// at exec (fail-closed, injection strings never enter argv).
 var packagePattern = regexp.MustCompile(`^[a-zA-Z0-9_*+:][a-zA-Z0-9_\-\.\*\+\:]*$`)
 
-// IsValidPackageName 报告 name 是否匹配 PACKAGE_PATTERN 白名单（防命令行参数注入）。
-// 这是 package_set.go 等跨包消费者的单一事实源：任何对包名做合法性校验的代码
-// 必须调用本函数，不允许内联 packagePattern 副本。sanitizeQuery 内部仍以
-// packagePattern.MatchString 实现（保持既有行为不变），不替换为 IsValidPackageName
-// 调用，避免回退路径的语义变化。
+// IsValidPackageName reports whether name matches PACKAGE_PATTERN's allowlist (prevents
+// command-line argument injection). This is the single source of truth for consumers
+// such as package_set.go: any package-name validation must call this function and never
+// inline a packagePattern copy. sanitizeQuery still uses packagePattern.MatchString
+// internally (keeps existing behavior) instead of calling IsValidPackageName, so the
+// fallback path semantics do not change.
 func IsValidPackageName(name string) bool {
 	return packagePattern.MatchString(name)
 }
 
-// ExecRunner 是外部命令执行器的注入签名:按 argv 直接执行 name + args
-// (绝不经过 shell 解释,对应 py 的 asyncio.create_subprocess_exec)。
-// err 非 nil 当且仅当进程无法启动/等待(对应 py 中 except 捕获的异常),
-// 此时 code 无意义;进程正常退出(含非零码)时 err 为 nil、code 为退出码。
+// ExecRunner is the injected signature for external command execution: runs name + args
+// directly (never through a shell, matching Python's asyncio.create_subprocess_exec).
+// err is non-nil iff the process cannot start/be waited on (matches exceptions caught
+// in Python); code is meaningless then. On normal exit (including non-zero) err is nil
+// and code is the exit code.
 type ExecRunner func(ctx context.Context, name string, args []string) (stdout, stderr string, code int, err error)
 
 func ExecCommand(ctx context.Context, name string, args []string) (string, string, int, error) {
@@ -54,7 +60,7 @@ func ExecCommand(ctx context.Context, name string, args []string) (string, strin
 	if err == nil {
 		return stdout.String(), stderr.String(), 0, nil
 	}
-	// 非零退出码在 Python 侧不是异常,而是 returncode:归类为正常返回。
+	// Non-zero exit codes are not exceptions on the Python side but returncode: classify as a normal return.
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		return stdout.String(), stderr.String(), exitErr.ExitCode(), nil
@@ -73,15 +79,15 @@ func NewService(exec ExecRunner) *Service {
 	return &Service{exec: exec}
 }
 
-// pyStrip 复刻 Python str.strip() 的默认空白集(空格/\t/\n/\v/\f/\r),
-// 不引入 Unicode 空白,保证与 py 版逐字节的裁剪行为一致。
+// pyStrip replicates Python str.strip()'s default whitespace set (space/\t/\n/\v/\f/\r),
+// not Unicode whitespace, keeping byte-identical trimming behavior with Python.
 func pyStrip(s string) string {
 	return strings.Trim(s, " \t\n\v\f\r")
 }
 
-// sanitizeQuery 移植 pkg_server.py 的 _sanitize_query:
-// 先 strip,空名与不匹配白名单正则的名称都以 error 拒绝
-// (py 侧抛 ValueError,Go 侧以 error 返回,消息逐字一致)。
+// sanitizeQuery ports pkg_server.py's _sanitize_query: strip first, reject empty names
+// and names not matching the allowlist regex with an error (Python raises ValueError,
+// Go returns an error with verbatim-identical message).
 func sanitizeQuery(pkg string) (string, error) {
 	pkg = pyStrip(pkg)
 	if pkg == "" {
@@ -93,9 +99,9 @@ func sanitizeQuery(pkg string) (string, error) {
 	return pkg, nil
 }
 
-// DnfQuery 移植 pkg_server.py 的 dnf_query。
-// 返回的字符串与 py 版工具返回值逐字一致(包信息或错误消息);
-// error 仅在包名校验失败(对应 py 的 ValueError)时非 nil。
+// DnfQuery ports pkg_server.py's dnf_query. The returned string matches the Python tool
+// return verbatim (package info or error message); error is non-nil only when package
+// name validation fails (Python ValueError).
 func (s *Service) DnfQuery(ctx context.Context, name string) (string, error) {
 	safeName, err := sanitizeQuery(name)
 	if err != nil {
@@ -120,15 +126,15 @@ func (s *Service) DnfQuery(ctx context.Context, name string) (string, error) {
 	if code == 0 && stdout != "" {
 		return pyStrip(stdout), nil
 	}
-	// stderr 先 strip,整句再 strip(与 py 版一致,回退串末尾空格被收敛)。
+	// Strip stderr first, then strip the whole sentence (matches Python; trailing spaces in the fallback string collapse).
 	notFound := fmt.Sprintf("Package '%s' not found locally or in repositories. %s", safeName, pyStrip(stderr))
 	return pyStrip(notFound), nil
 }
 
-// DnfListInstalled 移植 pkg_server.py 的 dnf_list_installed。
-// 返回的字符串切片与 py 版逐条等价(错误也以单元素列表形态返回,
-// 对应 py 版的 `[f"Error ..."]`);error 仅在 pattern 校验失败时非 nil。
-// pattern 的默认值 "*" 由调用方(工具层)负责填充,与 py 的函数默认参数一致。
+// DnfListInstalled ports pkg_server.py's dnf_list_installed. The returned string slice
+// is equivalent per-item to Python (errors also return as a single-element list,
+// matching Python's `[f"Error ..."]`); error is non-nil only when pattern validation fails.
+// The default pattern "*" is filled by the caller (tool layer), matching Python's default arg.
 func (s *Service) DnfListInstalled(ctx context.Context, pattern string) ([]string, error) {
 	safePattern, err := sanitizeQuery(pattern)
 	if err != nil {
@@ -144,7 +150,7 @@ func (s *Service) DnfListInstalled(ctx context.Context, pattern string) ([]strin
 	if code != 0 {
 		return []string{fmt.Sprintf("Error listing packages: %s", pyStrip(stderr))}, nil
 	}
-	// strip 后为空则返回 [];否则逐行 strip、丢弃空行、排序(与 py 版一致)。
+	// After strip, empty returns []; otherwise strip per line, drop empty lines, sort (matches Python).
 	output := pyStrip(stdout)
 	if output == "" {
 		return []string{}, nil

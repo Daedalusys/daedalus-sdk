@@ -1,4 +1,4 @@
-// shellpolicy 包的表驱动测试:逐条锁定 shell_server.ts 的白名单语义。
+// Table-driven tests for package shellpolicy: pin shell_server.ts allowlist semantics case by case.
 package shellpolicy
 
 import (
@@ -10,8 +10,8 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/policy"
 )
 
-// TestConstantsPinDenoSource 锁定所有规格常量:数量与内容必须与
-// shell_server.ts 逐字一致(任何漂移都必须先改此测试并过规格评审)。
+// TestConstantsPinDenoSource pins all spec constants: counts and contents must match
+// shell_server.ts verbatim (any drift requires changing this test and passing spec review).
 func TestConstantsPinDenoSource(t *testing.T) {
 	wantCommands := []string{
 		"df", "ls", "cat", "pwd", "uname", "free", "ps", "uptime",
@@ -45,7 +45,7 @@ func TestConstantsPinDenoSource(t *testing.T) {
 		t.Errorf("CLEAN_ENV 漂移: got %v", CleanEnv)
 	}
 
-	// 数值语义:TIMEOUT_MS=30000;验证失败 126;超时 124;启动失败 1。
+	// Numeric semantics: TIMEOUT_MS=30000; validation failure 126; timeout 124; start failure 1.
 	if TimeoutSeconds != 30 || Timeout.Milliseconds() != 30000 {
 		t.Errorf("超时漂移: TimeoutSeconds=%d Timeout=%v, want 30s/30000ms", TimeoutSeconds, Timeout)
 	}
@@ -73,7 +73,7 @@ func TestResolveAllowCommands(t *testing.T) {
 		if _, ok := got["cat"]; ok {
 			t.Error("cat 不应出现在替换后的白名单中")
 		}
-		// 生效替换的端到端证明:cat 被拒。
+		// End-to-end proof the replacement took effect: cat is rejected.
 		if _, err := ValidateCommand("cat", got); err == nil {
 			t.Error("ALLOW_COMMANDS=df,ls 时 cat 竟然通过校验")
 		}
@@ -95,8 +95,8 @@ func TestResolveAllowCommands(t *testing.T) {
 	})
 }
 
-// TestDefaultAllowCommands_JournalctlPresent 锁定 journalctl 在默认白名单内:
-// 巡检需读 journal 查磁盘类故障,缺了它该类故障一律漏检。
+// TestDefaultAllowCommands_JournalctlPresent pins journalctl in the default allowlist:
+// patrol needs to read the journal for disk faults; without it those faults all slip by.
 func TestDefaultAllowCommands_JournalctlPresent(t *testing.T) {
 	if _, ok := DefaultAllowCommands["journalctl"]; !ok {
 		t.Fatal("journalctl 不在默认白名单里")
@@ -106,8 +106,8 @@ func TestDefaultAllowCommands_JournalctlPresent(t *testing.T) {
 	}
 }
 
-// TestOutcomeConstants 锁定 shell_exec 的 outcome 词表:四态固定,是 Go 插件
-// 与 copilot 之间的跨语言 wire 契约,任何一侧改动必须同步另一侧。
+// TestOutcomeConstants pins the shell_exec outcome vocabulary: four fixed states are a
+// cross-language wire contract between Go plugins and copilot; either side changing requires syncing the other.
 func TestOutcomeConstants(t *testing.T) {
 	want := map[string]string{
 		"ok":             OutcomeOK,
@@ -125,10 +125,10 @@ func TestOutcomeConstants(t *testing.T) {
 	}
 }
 
-// TestPostCheckAllowCommands 锁定蓝图 post_check 命令白名单:出厂默认、与主白名单
-// DefaultAllowCommands 相互独立、IsPostCheckAllowed 命中/未命中语义。
-// (orchestrator 修复:systemctl/grep 是合法校验命令,post_check 脚本
-// 用到;白名单从 5 扩到 7,三处同步由漂移测试守护。)
+// TestPostCheckAllowCommands pins the blueprint post_check command allowlist: factory
+// default, independence from the main DefaultAllowCommands allowlist, and
+// IsPostCheckAllowed hit/miss semantics. systemctl/grep are legal validation commands
+// used by post_check scripts and must stay in the set.
 func TestPostCheckAllowCommands(t *testing.T) {
 	t.Run("出厂默认 7 条", func(t *testing.T) {
 		want := []string{"nginx", "haproxy", "psql", "redis-cli", "systemctl", "grep"}
@@ -143,7 +143,7 @@ func TestPostCheckAllowCommands(t *testing.T) {
 		}
 	})
 	t.Run("与主白名单相互独立", func(t *testing.T) {
-		// post_check 命令不得并入主白名单(主白名单仍是 16 项)。
+		// post_check commands must not merge into the main allowlist (which stays at 16 entries).
 		if len(DefaultAllowCommands) != 16 {
 			t.Fatalf("主白名单被污染: 数量 = %d, want 16(必须保持 16 项)",
 				len(DefaultAllowCommands))
@@ -153,7 +153,7 @@ func TestPostCheckAllowCommands(t *testing.T) {
 				t.Errorf("主白名单混入 post_check 命令 %q", c)
 			}
 		}
-		// 反向:主白名单命令也不得自动放行 post_check(仅显式列入才放行)。
+		// Conversely: main allowlist commands must not be automatically allowed in post_check (only explicit entries are).
 		if IsPostCheckAllowed("df") {
 			t.Error("主白名单命令不应命中 post_check 白名单")
 		}
@@ -184,9 +184,10 @@ func TestPostCheckAllowCommands(t *testing.T) {
 	})
 }
 
-// TestRegisterBlueprintsPostCheckSource 锁定蓝图 post_check 注入钩子:
-// 注册后 WithPolicy 注入的生效集合 = 读取函数返回值(空集也是合法结果,
-// fail-closed);未注册时 WithPolicy 保持出厂默认;nil 注册被忽略。
+// TestRegisterBlueprintsPostCheckSource pins the blueprint post_check injection hook:
+// after registration, the effective set WithPolicy injects = reader return value (an
+// empty set is legal, fail-closed); when unregistered WithPolicy keeps the factory
+// default; a nil registration is ignored.
 func TestRegisterBlueprintsPostCheckSource(t *testing.T) {
 	t.Cleanup(func() {
 		blueprintsPostCheckSource = nil
@@ -219,7 +220,7 @@ func TestRegisterBlueprintsPostCheckSource(t *testing.T) {
 		}
 
 		RegisterBlueprintsPostCheckSource(func(p *policy.Policy) []string {
-			return nil // 空集:策略说了算,一律拒(fail-closed)。
+			return nil // empty set: policy decides, reject all (fail-closed).
 		})
 		WithPolicy(policy.Default())
 		if len(PostCheckAllowCommands) != 0 {
@@ -237,20 +238,20 @@ func TestRegisterBlueprintsPostCheckSource(t *testing.T) {
 	})
 }
 
-// TestBlueprintsPolicyContract 锁定钩子契约:构造一个带
-// Blueprints 的 Policy,注册读取函数后 WithPolicy 注入的生效集合 =
-// p.Blueprints.PostCheckCommands(即 policy.toml 单一事实源的取值,
-// 三点漂移测试的消费方侧证明)。生产接线在 MCP server 启动时
-// 注册);本测试只证明"Policy.Blueprints 字段 → 钩子 → 生效白名单"的
-// 链路成立,避免 policy↔shellpolicy 循环依赖(policy 不 import shellpolicy)。
+// TestBlueprintsPolicyContract pins the hook contract: construct a Policy with
+// Blueprints, register the reader, and the effective set WithPolicy injects =
+// p.Blueprints.PostCheckCommands (the policy.toml single-source value, consumer-side
+// proof of the three-point drift test; production wires this at MCP server startup).
+// This test only proves the "Policy.Blueprints field → hook → effective allowlist"
+// chain, avoiding a policy↔shellpolicy import cycle (policy does not import shellpolicy).
 func TestBlueprintsPolicyContract(t *testing.T) {
 	t.Cleanup(func() {
 		blueprintsPostCheckSource = nil
 		PostCheckAllowCommands = DefaultPostCheckAllowCommands()
 	})
 
-	// 使用真实 Default() 的 Blueprints(其 PostCheckCommands 与 policy.toml
-	// 由 TestPolicy_Blueprints 锁定一致),确保契约测试吃的是单一事实源取值。
+	// Use the real Default() Blueprints (whose PostCheckCommands is pinned to policy.toml
+	// by TestPolicy_Blueprints), ensuring the contract test consumes the single-source value.
 	RegisterBlueprintsPostCheckSource(func(p *policy.Policy) []string {
 		return p.Blueprints.PostCheckCommands
 	})
@@ -265,7 +266,7 @@ func TestBlueprintsPolicyContract(t *testing.T) {
 			t.Errorf("钩子注入后 %q 应命中白名单", cmd)
 		}
 	}
-	// 注入是整体替换(REPLACE):主白名单命令不得混入 post_check 集。
+	// Injection replaces the whole set (REPLACE): main allowlist commands must not leak into post_check.
 	if IsPostCheckAllowed("df") {
 		t.Error("主白名单命令 df 混入了 post_check 白名单(应 REPLACE 隔离)")
 	}
@@ -329,7 +330,7 @@ func TestIsPathLike(t *testing.T) {
 		{"plain", false},
 		{"", false},
 		{"-l", false},
-		{"-file=x", false}, // 不含 '/' 的取值:整体非路径形态
+		{"-file=x", false}, // value without '/': not path-like at all
 	}
 	for _, tc := range tests {
 		if got := IsPathLike(tc.arg); got != tc.want {
@@ -376,8 +377,8 @@ func TestValidateArg(t *testing.T) {
 	}
 }
 
-// TestValidateArgs_RejectsJournalctlFollow 锁定拒绝参数表:journalctl 的
-// -f/--follow 会挂住直到超时,白名单命令仍须逐个挡掉。
+// TestValidateArgs_RejectsJournalctlFollow pins the denied-argument table: journalctl's
+// -f/--follow hangs until timeout, so even allowlisted commands must reject them.
 func TestValidateArgs_RejectsJournalctlFollow(t *testing.T) {
 	if err := ValidateArgs("journalctl", []string{"-f"}); err == nil {
 		t.Fatal("journalctl -f 必须被拒")
@@ -390,8 +391,8 @@ func TestValidateArgs_RejectsJournalctlFollow(t *testing.T) {
 	}
 }
 
-// TestValidateArgs_PassesThroughArgValidation 锁定 ValidateArgs 的两段语义:
-// 拒绝表命中即拒,其余参数仍走 ValidateArg 的路径规则(不因新入口而放行)。
+// TestValidateArgs_PassesThroughArgValidation pins ValidateArgs's two-part semantics:
+// a denied-table hit is rejected, and other arguments still go through ValidateArg's path rules.
 func TestValidateArgs_PassesThroughArgValidation(t *testing.T) {
 	if err := ValidateArgs("journalctl", []string{"--file=/etc/shadow"}); err == nil {
 		t.Fatal("受阻路径参数必须被拒")
@@ -399,15 +400,15 @@ func TestValidateArgs_PassesThroughArgValidation(t *testing.T) {
 	if err := ValidateArgs("journalctl", []string{"-u", "root"}); err != nil {
 		t.Fatalf("普通参数不应被拒: %v", err)
 	}
-	// 命令名取基名:带路径的调用同样命中拒绝表。
+	// Command name uses the basename: path-qualified invocations still hit the denied table.
 	if err := ValidateArgs("/usr/bin/journalctl", []string{"-f"}); err == nil {
 		t.Fatal("带路径的 journalctl -f 必须被拒")
 	}
 }
 
 func TestValidatePath(t *testing.T) {
-	// 消息形态与 ts 逐字对齐(注意 shell 版 resolved 不带引号、结尾无句点,
-	// 与 fs 版消息风格不同)。
+	// Message shape matches TS verbatim (note the shell version's resolved has no
+	// quotes and no trailing period, unlike the fs version's message style).
 	_, err := ValidatePath("/etc/shadow")
 	if err == nil || !strings.Contains(err.Error(), "Access to blocked path '/etc/shadow'") {
 		t.Errorf("受阻消息形态漂移: %v", err)
@@ -423,7 +424,7 @@ func TestValidatePath(t *testing.T) {
 		t.Errorf("空字节消息漂移: %v", err)
 	}
 
-	// 相对路径:先拼 cwd 再规范化。
+	// Relative path: join with cwd first, then normalize.
 	cwd := mustGetwd(t)
 	if !strings.HasPrefix(cwd, "/tmp") && !strings.HasPrefix(cwd, "/home") {
 		t.Skipf("当前工作目录 %q 不在白名单内,跳过相对路径正例", cwd)
@@ -432,7 +433,7 @@ func TestValidatePath(t *testing.T) {
 		t.Errorf("白名单 cwd 下的相对路径应通过: %v", err)
 	}
 
-	// /etc/os-release 在本机 realpath 到 /usr/lib/os-release,两前缀均在白名单。
+	// /etc/os-release realpaths to /usr/lib/os-release on this host; both prefixes are in the allowlist.
 	resolved, err := ValidatePath("/etc/os-release")
 	if err != nil {
 		t.Fatalf("/etc/os-release 应允许: %v", err)
@@ -465,8 +466,8 @@ func TestNormalizePath(t *testing.T) {
 	}
 }
 
-// TestValidateArgs_TextOptionValuesAreNotPaths 锁定「取值是文本的选项」豁免:
-// journalctl 的 -g/--grep 取值是正则,含 '/' 也不是路径,不该被 pathguard 拦。
+// TestValidateArgs_TextOptionValuesAreNotPaths pins the "text value options" exemption:
+// journalctl's -g/--grep value is a regex; even with '/' it is not a path and must not be blocked by pathguard.
 func TestValidateArgs_TextOptionValuesAreNotPaths(t *testing.T) {
 	ok := [][]string{
 		{"-g", "I/O error"},
@@ -484,10 +485,12 @@ func TestValidateArgs_TextOptionValuesAreNotPaths(t *testing.T) {
 	}
 }
 
-// TestValidateArgs_TextOptionExemptionIsNarrow 锁定豁免的边界:只覆盖被点名的
-// 选项取值,其余路径参数、别的命令、拒绝表都不受影响。
-// 用例一律用绝对受阻路径(/etc/shadow):相对路径的判定结果取决于测试进程的
-// cwd,CI 在 /home/runner 下跑,`../etc/passwd` 会落进 /home 白名单,用例会假绿。
+// TestValidateArgs_TextOptionExemptionIsNarrow pins the exemption boundary: only the
+// named options' values are covered; other path arguments, other commands, and the
+// denied table are unaffected.
+// Cases always use absolute blocked paths (/etc/shadow): relative path decisions depend
+// on the test process cwd; CI runs under /home/runner where `../etc/passwd` lands in the
+// /home allowlist and the case would be a false green.
 func TestValidateArgs_TextOptionExemptionIsNarrow(t *testing.T) {
 	denied := []struct {
 		name string
@@ -510,9 +513,10 @@ func TestValidateArgs_TextOptionExemptionIsNarrow(t *testing.T) {
 	}
 }
 
-// TestValidateArgs_TextOptionConsumesNextToken 锁定「跳过下一个 token」这条安全
-// 前提的边界:取值位置上的 --file=... 只是 -g 的正则(required_argument,不打开
-// 文件),而同样的文件参数一旦离开取值位置,就必须被拒。
+// TestValidateArgs_TextOptionConsumesNextToken pins the "skip the next token" security
+// premise boundary: --file=... in the value position is only a regex for -g
+// (required_argument, opens no file), while the same file argument outside the value
+// position must be rejected.
 func TestValidateArgs_TextOptionConsumesNextToken(t *testing.T) {
 	if err := ValidateArgs("journalctl", []string{"-g", "--file=/etc/shadow"}); err != nil {
 		t.Errorf("-g 的取值位置应豁免(取值只作正则): %v", err)
@@ -522,8 +526,9 @@ func TestValidateArgs_TextOptionConsumesNextToken(t *testing.T) {
 	}
 }
 
-// TestValidateArgs_DeniedArgsWinEvenAsOptionValue 锁定拒绝表优先于豁免:被跳过
-// 的取值也不许藏拒绝词(DeniedArgs 扫整条 argv,不看位置)。
+// TestValidateArgs_DeniedArgsWinEvenAsOptionValue pins that the denied table takes
+// priority over the exemption: a skipped value cannot hide a denied word (DeniedArgs
+// scans the whole argv regardless of position).
 func TestValidateArgs_DeniedArgsWinEvenAsOptionValue(t *testing.T) {
 	cases := [][]string{
 		{"-g", "-f"},

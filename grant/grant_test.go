@@ -1,4 +1,4 @@
-// 条子解析/覆盖判定/签发者授权的测试:全部走公开 API,断言错误语义而非具体文案。
+// Tests for grant parsing, coverage decisions, and signer authorization: all through the public API, asserting error semantics rather than exact wording.
 package grant_test
 
 import (
@@ -12,7 +12,7 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/grant"
 )
 
-// grantJSON 拼一份合法条子再逐字段覆盖;覆盖值为 nil 表示删掉该键。
+// grantJSON builds a valid grant and overrides fields one by one; a nil override deletes that key.
 func grantJSON(t *testing.T, overrides map[string]any) []byte {
 	t.Helper()
 	doc := map[string]any{
@@ -116,7 +116,7 @@ func TestParseGrantMultipleScopes(t *testing.T) {
 }
 
 func TestParseGrantTreatsIssuedByAsClueOnly(t *testing.T) {
-	// issued_by 只作线索(权威身份是文件属主),缺了也不该拒绝解析。
+	// issued_by is only a hint (the file owner is authoritative), so omitting it must not reject parsing.
 	g := mustParse(t, grantJSON(t, map[string]any{"issued_by": nil}))
 	if g.IssuedBy != "" {
 		t.Errorf("IssuedBy = %q, 期望空串", g.IssuedBy)
@@ -161,7 +161,7 @@ func TestParseGrantRejectsBrokenJSON(t *testing.T) {
 		"非 JSON":   []byte("not json"),
 		"JSON 语法错": []byte(`{"id":"g-1",`),
 		"对象后有残余":   []byte(valid + ` {}`),
-		// 紧跟的 ] / } 是 dec.More() 的盲区:这三种尾串都必须被拒。
+		// A trailing ] / } is a blind spot of dec.More(): all three trailing forms must be rejected.
 		"对象后残余 ]":     []byte(valid + `]`),
 		"对象后残余 }":     []byte(valid + `}`),
 		"对象后残余 空格}":   []byte(valid + ` }`),
@@ -177,7 +177,7 @@ func TestParseGrantRejectsBrokenJSON(t *testing.T) {
 }
 
 func TestGrantMarshalRoundTrip(t *testing.T) {
-	// MarshalJSON 与 Parse 必须互为逆运算:条子文件的读写两端只有一个事实源。
+	// MarshalJSON and Parse must be inverses: the read and write sides of a grant file have one source of truth.
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	forUID := uint32(1000)
 	want := &grant.Grant{
@@ -205,7 +205,7 @@ func TestGrantMarshalRoundTrip(t *testing.T) {
 	if got.ForUser != want.ForUser {
 		t.Fatalf("往返后 for_user 丢失: %q, 期望 %q", got.ForUser, want.ForUser)
 	}
-	// for_uid 是判定的权威字段:往返丢了它 = 一张「给谁都能用」的条子。
+	// for_uid is the authoritative decision field: losing it in a round trip = a grant "usable by anyone".
 	if got.ForUID == nil || *got.ForUID != forUID {
 		t.Fatalf("往返后 for_uid 丢失: %v, 期望 %d", got.ForUID, forUID)
 	}
@@ -215,7 +215,7 @@ func TestGrantMarshalRoundTrip(t *testing.T) {
 	if len(got.Scope) != len(want.Scope) || got.Scope[0] != want.Scope[0] || got.Scope[1] != want.Scope[1] {
 		t.Fatalf("往返后范围不一致: %v", got.Scope)
 	}
-	// 时间字段必须是 UTC RFC3339,不随本机时区变形。
+	// Time fields must be UTC RFC3339, independent of the local timezone.
 	if !strings.Contains(string(data), `"expires_at":"2026-11-20T11:00:00Z"`) {
 		t.Fatalf("到期时间未按 UTC RFC3339 输出: %s", data)
 	}
@@ -242,7 +242,7 @@ func TestGrantCovers(t *testing.T) {
 }
 
 func TestGrantCoversFailsClosedOnBrokenScope(t *testing.T) {
-	// 坏条目排在有效条目之后也必须整张作废:否则坏条目会被静默跳过。
+	// A bad entry after valid entries must still void the whole grant; otherwise it would be silently skipped.
 	g := &grant.Grant{Scope: []string{"systemd:user:restart:*", "systemd:start:x.service"}}
 	nginx := autonomy.Scope{Runtime: "systemd", Domain: "user", Action: "restart", Target: "nginx.service"}
 	if g.Covers(nginx) {
@@ -268,7 +268,7 @@ func TestGrantExpired(t *testing.T) {
 	}
 }
 
-// aliceConfig 是「alice 可签 systemd:user:restart:*、最长 1 小时、最多 2 次」的名单。
+// aliceConfig is a signer list where "alice may sign systemd:user:restart:*, up to 1 hour, at most 2 uses".
 func aliceConfig() *autonomy.Config {
 	return &autonomy.Config{Signers: []autonomy.Signer{{
 		User:     "alice",
@@ -312,7 +312,7 @@ func TestAuthorizeGrantRejectsScopeBeyondMaxScope(t *testing.T) {
 }
 
 func TestAuthorizeGrantRejectsScopeBeyondMaxScopeForWildcard(t *testing.T) {
-	// 条子范围比签发者的 max_scope 更宽 ⇒ 越权(签发者无权签出这么宽的条子)。
+	// A grant scope wider than the signer's max_scope is escalation (a signer cannot sign that broad a grant).
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	cfg := &autonomy.Config{Signers: []autonomy.Signer{{
 		User:     "alice",
@@ -349,8 +349,8 @@ func TestAuthorizeGrantRejectsUsesOverSignerMax(t *testing.T) {
 }
 
 func TestAuthorizeGrantIgnoresSelfReportedIssuer(t *testing.T) {
-	// 条子自称 root 也没用:权威身份是调用方给的属主/属主名。
-	// 这里的 alice 不在签发者名单内,签发者身份不会因为条子自称而成立。
+	// A grant claiming issued_by root does not help: the authoritative identity is the
+	// caller-supplied owner/name. alice is not on the signer list here, and the self-claim cannot make her a signer.
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	cfg := &autonomy.Config{Signers: []autonomy.Signer{{
 		User:     "bob",
@@ -377,8 +377,8 @@ func TestDenySignerWins(t *testing.T) {
 	cfg := aliceConfig()
 	cfg.DenySigners = []string{"alice"}
 	err := grant.Authorize(cfg, baseGrant(now), 1000, "alice", now)
-	// 断言到「禁用签发者」这一具体原因:与「不在名单」共用「无权」时,
-	// 交换两处文案或合并成一句都不会变红。
+	// Assert the specific "disabled signer" reason: if it shared "not allowed" with "not on list",
+	// swapping the two messages or merging them into one would not turn this test red.
 	assertErrContains(t, err, "无权", "禁用签发者")
 }
 
@@ -414,7 +414,7 @@ func TestAuthorizeRootStillBoundByGlobalCaps(t *testing.T) {
 }
 
 func TestAuthorizeRejectsDangerousScopeForRoot(t *testing.T) {
-	// 危险对象不该有自主条子:root 也不例外。
+	// Dangerous objects must not have autonomous grants, root included.
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	cfg := &autonomy.Config{Deny: []string{"systemd:user:db-*"}}
 	g := baseGrant(now)
@@ -447,8 +447,8 @@ func TestAuthorizeRejectsExpiredGrant(t *testing.T) {
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	g := baseGrant(now)
 	g.ExpiresAt = now.Add(-time.Minute)
-	// 「已过期」与「有效期超过上限」是两回事:下游要能区分「续签一张过期的」
-	// 与「把 TTL 写短点」,所以文案必须不同。
+	// "already expired" and "TTL over the cap" are different conditions: downstream must
+	// tell "renew an expired grant" from "shorten the TTL", so the messages must differ.
 	assertErrContains(t, grant.Authorize(aliceConfig(), g, 1000, "alice", now), "已过期")
 }
 
@@ -474,8 +474,8 @@ func TestAuthorizeRejectsZeroUses(t *testing.T) {
 }
 
 func TestAuthorizeRejectsZeroSignerBounds(t *testing.T) {
-	// 上限 0 只能来自程序内构造的配置(加载期已要求必填):必须 fail-closed 拒,
-	// 绝不能当成"不额外限制"。否则「少写一个字段 ⇒ 权限变大」。
+	// A cap of 0 can only come from programmatically built config (required at load time):
+	// reject fail-closed, never treat it as "no extra limit". Otherwise a missing field widens permission.
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	scope := []string{"systemd:user:restart:*"}
 	cases := []struct {
@@ -493,7 +493,7 @@ func TestAuthorizeRejectsZeroSignerBounds(t *testing.T) {
 		})
 	}
 
-	// 也不得退回全局硬上限:零上限签发者签 20h / 10 次同样要拒。
+	// Nor may it fall back to the global hard caps: a zero-bound signer must also reject a 20h / 10-use grant.
 	cfg := &autonomy.Config{Signers: []autonomy.Signer{{User: "alice", MaxScope: scope}}}
 	g := baseGrant(now)
 	g.ExpiresAt = now.Add(20 * time.Hour)
@@ -502,13 +502,13 @@ func TestAuthorizeRejectsZeroSignerBounds(t *testing.T) {
 }
 
 func TestAuthorizeRejectsDuplicateSigner(t *testing.T) {
-	// 手工构造的 Config 可能绕过加载期去重:消费侧自己也要拒多条。
-	// 挑首条会让「后加的收紧条目」静默失效(配置更严、行为更松)。
+	// Hand-built Config may bypass load-time dedup: the consumer side must reject duplicates too.
+	// Picking the first would silently make a later tightening entry ineffective (stricter config, looser behavior).
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	cfg := &autonomy.Config{Signers: []autonomy.Signer{
-		// 宽在前:按首条会放行这张 30 分钟 / 1 次的条子。
+		// Broad first: taking the first entry would allow this 30-minute / 1-use grant.
 		{User: "alice", MaxScope: []string{"systemd:user:restart:*"}, MaxTTL: time.Hour, MaxUses: 5},
-		// 严在后:10 分钟 / 1 次。
+		// Strict second: 10 minutes / 1 use.
 		{User: "alice", MaxScope: []string{"systemd:user:restart:nginx.service"}, MaxTTL: 10 * time.Minute, MaxUses: 1},
 	}}
 	err := grant.Authorize(cfg, baseGrant(now), 1000, "alice", now)
@@ -516,8 +516,8 @@ func TestAuthorizeRejectsDuplicateSigner(t *testing.T) {
 }
 
 func TestAuthorizeTTLUsesNowAsBasis(t *testing.T) {
-	// TTL 按「现在起的剩余时长」判,不按签发时刻的总寿命:
-	// 30 小时前签发、只剩 1 小时的条子,在 max_ttl=2h 下必须放行。
+	// TTL is judged from "now" to expiry, not total lifetime from issue time:
+	// a grant issued 30 hours ago with 1 hour left must pass under max_ttl=2h.
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	cfg := &autonomy.Config{Signers: []autonomy.Signer{{
 		User:     "alice",
@@ -539,7 +539,7 @@ func TestAuthorizeTTLUsesNowAsBasis(t *testing.T) {
 }
 
 func TestAuthorizeSignerWithoutMaxScopeCoversNothing(t *testing.T) {
-	// max_scope 为空 = 没有范围授权(不得当成"不限范围")。
+	// Empty max_scope = no scope authorization (must not be read as "unlimited scope").
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	cfg := &autonomy.Config{Signers: []autonomy.Signer{{
 		User:    "alice",
@@ -551,8 +551,8 @@ func TestAuthorizeSignerWithoutMaxScopeCoversNothing(t *testing.T) {
 }
 
 func TestAuthorizeLooseMaxScopeEntryDoesNotGrantCoverage(t *testing.T) {
-	// 名单里省略动作段的写法在 autonomy 侧合法,但 grant 侧只认可解析的作用域;
-	// 解析不了就当"没覆盖"(fail-closed),不得据此放行。
+	// Entries omitting the action segment are legal in autonomy, but grant recognizes
+	// only parseable scopes; an unparseable entry counts as "not covered" (fail-closed).
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	cfg := &autonomy.Config{Signers: []autonomy.Signer{{
 		User:     "alice",
@@ -580,8 +580,8 @@ func TestAuthorizeNilGrantRejected(t *testing.T) {
 }
 
 func TestBindExecutor(t *testing.T) {
-	// 签发者(文件属主)与执行者(消费侧进程身份)必须分开:
-	// 一张没绑执行者的条子就是节点级通行证,任何本地用户的 agent 都能拿去用。
+	// Signer (file owner) and executor (consumer process identity) must stay separate:
+	// an unbound grant is a node-level pass any local user's agent can use.
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	g := baseGrant(now)
 	uid := func(v uint32) *uint32 { return &v }
@@ -632,8 +632,9 @@ func TestBindExecutorNilGrant(t *testing.T) {
 	}
 }
 
-// BoundExecutorUID 必须与 BindExecutor 的绑定半段同源:两处各推一份必然漂移,
-// 漂移的那一处就是越权口子(比如 grant list 指向别人的账本、或按 uid 找错人)。
+// BoundExecutorUID must share logic with the binding half of BindExecutor: deriving
+// it twice will drift, and drift is a privilege-escalation hole (grant list reading
+// someone else's ledger, or looking up the wrong user by uid).
 func TestBoundExecutorUIDMatchesBindExecutor(t *testing.T) {
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	base := baseGrant(now)
@@ -659,7 +660,7 @@ func TestBoundExecutorUIDMatchesBindExecutor(t *testing.T) {
 			if !bound {
 				return
 			}
-			// 判定为「合法执行者」时,BindExecutor 必须放行这个 uid。
+			// When judged a "legal executor", BindExecutor must accept this uid.
 			if err := grant.BindExecutor(&g, tc.ownerUID, tc.owner, boundUID, "executor"); err != nil {
 				t.Fatalf("BoundExecutorUID 说 uid=%d 合法,BindExecutor 却拒绝: %v", boundUID, err)
 			}
@@ -670,11 +671,11 @@ func TestBoundExecutorUIDMatchesBindExecutor(t *testing.T) {
 func TestBoundExecutorUIDNoLegalExecutor(t *testing.T) {
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	base := baseGrant(now)
-	// root 签但没写明给谁 ⇒ 没有任何合法执行者。
+	// Root-signed without naming a user ⇒ no legal executor.
 	if _, bound := grant.BoundExecutorUID(base, 0); bound {
 		t.Fatalf("root 签的未绑定条子不该有合法执行者")
 	}
-	// 非 root 属主却自称绑给 bob ⇒ 同样没有合法执行者。
+	// Non-root owner claiming to be bound to bob ⇒ also no legal executor.
 	g := *base
 	other := uint32(1001)
 	g.ForUID = &other
@@ -699,8 +700,9 @@ func TestParseAcceptsBinding(t *testing.T) {
 	}
 }
 
-// for_uid=0 必须原样出现在 JSON 里:omitted 与 0 的区别就是「没绑定」与
-// 「绑给 root」的区别,序列化时把它抹掉就等于凭空造出一张节点级通行证。
+// for_uid=0 must appear verbatim in JSON: the difference between omitted and 0 is
+// "unbound" versus "bound to root"; dropping it during marshaling would conjure a
+// node-level pass out of thin air.
 func TestMarshalKeepsForUIDZero(t *testing.T) {
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	zero := uint32(0)
@@ -725,7 +727,7 @@ func TestMarshalKeepsForUIDZero(t *testing.T) {
 	}
 }
 
-// 未绑定时不得凭空冒出 for_uid 键:那个键的存在本身就是「有绑定」的声明。
+// When unbound, no for_uid key may appear: the key's presence itself declares a binding.
 func TestMarshalOmitsUnsetForUID(t *testing.T) {
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	g := &grant.Grant{
@@ -741,7 +743,7 @@ func TestMarshalOmitsUnsetForUID(t *testing.T) {
 	}
 }
 
-// for_uid=0 是 root 自己,不是「未指定」:未指定必须是不写这个键。
+// for_uid=0 is root itself, not "unspecified": unspecified must omit the key entirely.
 func TestParseKeepsForUIDZeroDistinctFromUnset(t *testing.T) {
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	raw := fmt.Sprintf(`{"id":"g-1","scope":["systemd:user:restart:x.service"],"issued_by":"root","issued_at":"%s","expires_at":"%s","max_uses":1,"for_uid":0,"for_user":"root"}`,
@@ -756,7 +758,7 @@ func TestParseKeepsForUIDZeroDistinctFromUnset(t *testing.T) {
 	if *g.ForUID != 0 {
 		t.Fatalf("for_uid 解析结果 = %d, 期望 0", *g.ForUID)
 	}
-	// 不写 for_uid ⇒ 未指定。
+	// Omitting for_uid ⇒ unspecified.
 	raw2 := fmt.Sprintf(`{"id":"g-1","scope":["systemd:user:restart:x.service"],"issued_by":"alice","issued_at":"%s","expires_at":"%s","max_uses":1}`,
 		now.Format(time.RFC3339), now.Add(time.Hour).Format(time.RFC3339))
 	g2, err := grant.Parse([]byte(raw2))
@@ -768,7 +770,7 @@ func TestParseKeepsForUIDZeroDistinctFromUnset(t *testing.T) {
 	}
 }
 
-// 两个绑定字段必须同时出现:只写一个会让「给谁」与「谁能用」脱节。
+// Both binding fields must appear together: only one decouples "for whom" from "who may use".
 func TestParseRejectsHalfBinding(t *testing.T) {
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	base := fmt.Sprintf(`"id":"g-1","scope":["systemd:user:restart:x.service"],"issued_by":"root","issued_at":"%s","expires_at":"%s","max_uses":1`,

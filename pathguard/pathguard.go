@@ -1,9 +1,11 @@
-// Package pathguard 为 fs 能力服务器提供严格目录白名单的路径校验。
+// Package pathguard provides strict directory-allowlist path validation for the fs
+// capability server.
 //
-// 本包是路径白名单校验的**权威实现**(历史原型为已删除的 Deno
-// fs_server.ts,行为规格以本包与其测试为准)。Go 版本没有 Deno 的运行时
-// 权限标志(--allow-read/--allow-write),因此白名单、规范化与符号链接
-// 解析全部以 in-code 方式强制执行。
+// This package is the **authoritative implementation** of path allowlist validation
+// (the historical prototype was the deleted Deno fs_server.ts; behavior is specified
+// by this package and its tests). The Go version has no Deno runtime permission flags
+// (--allow-read/--allow-write), so allowlist checks, normalization, and symlink
+// resolution are all enforced in code.
 package pathguard
 
 import (
@@ -14,33 +16,36 @@ import (
 	"strings"
 )
 
-// AllowedDirs 是 fs 服务器可访问的目录白名单。任何增删改都必须先经过
-// 规格评审(测试会锁定其内容)。
+// AllowedDirs is the directory allowlist accessible by the fs server. Any addition,
+// removal, or change must pass spec review first (tests pin its contents).
 //
-// 单一事实源:本变量只是**内置默认/兜底**;服务器启动时
-// 应经 policy.LoadOrDefault + WithAllowedDirs 注入 shared/policy.toml。
+// Single source of truth: this variable is only the **built-in default/fallback**;
+// servers should inject shared/policy.toml at startup via policy.LoadOrDefault + WithAllowedDirs.
 var AllowedDirs = []string{"/home", "/var/log", "/tmp"}
 
-// WithAllowedDirs 用策略文件解析出的目录白名单覆盖 AllowedDirs(深拷贝,调用方
-// 后续改动不反向渗透);只在服务器启动时调用一次,运行期不改。
+// WithAllowedDirs overlays AllowedDirs with the allowlist parsed from the policy file
+// (deep copy; later caller mutations do not leak back). Call once at server startup,
+// never change at runtime.
 func WithAllowedDirs(dirs []string) {
 	AllowedDirs = slices.Clone(dirs)
 }
 
-// ValidatePath 依据白名单校验路径,并返回符号链接解析后的规范绝对路径。
+// ValidatePath validates a path against the allowlist and returns the canonical
+// absolute path after symlink resolution.
 //
-// 规则:
-//  1. 必须是非空字符串;
-//  2. 拒绝包含空字节(\0)的路径;
-//  3. 必须是以 '/' 开头的绝对路径;
-//  4. 以 realpath(3) 语义规范化:目标存在时完整解析符号链接;
-//     目标不存在时逐级解析已存在的最深父目录,剩余部分手动去掉 ./..;
-//  5. 与 AllowedDirs 前缀匹配时必须带 '/' 边界(因此 /home2 被拒绝)。
+// Rules:
+//  1. must be a non-empty string;
+//  2. reject paths containing a null byte (\0);
+//  3. must be an absolute path starting with '/';
+//  4. normalize with realpath(3) semantics: fully resolve symlinks when the target
+//     exists; when it does not, resolve the deepest existing parent step by step and
+//     manually strip ./.. from the rest;
+//  5. matching an AllowedDirs prefix requires a '/' boundary (so /home2 is rejected).
 //
-// write 参数不参与任何判断,仅为接口形态保留(读取与写入执行同一套
-// 白名单规则)。
+// The write parameter participates in no decision; it is kept only for interface shape
+// (reads and writes execute the same allowlist rules).
 func ValidatePath(pathStr string, write bool) (string, error) {
-	_ = write // write 标志不影响校验结果。
+	_ = write // the write flag does not affect validation.
 
 	if pathStr == "" {
 		return "", errors.New("Path must be a non-empty string.")
@@ -52,8 +57,9 @@ func ValidatePath(pathStr string, write bool) (string, error) {
 		return "", fmt.Errorf("Invalid path '%s': only absolute paths are permitted.", pathStr)
 	}
 
-	// 尽可能规范化为 realpath;目标不存在时回退到"解析最深现存父目录 +
-	// 词法规范化余部",并封堵"末段不存在但父目录是逃逸符号链接"的漏洞。
+	// Normalize to realpath where possible; when the target does not exist fall back to
+	// "resolve deepest existing parent + lexically normalize the rest", closing the
+	// "nonexistent leaf under an escaping symlink parent" hole.
 	canonicalPath := realpathLike(pathStr)
 
 	for _, allowed := range AllowedDirs {
@@ -69,9 +75,11 @@ func ValidatePath(pathStr string, write bool) (string, error) {
 		pathStr, canonicalPath, strings.Join(AllowedDirs, ", "))
 }
 
-// realpathLike 以 realpath(3) 的语义解析路径:允许最末若干段不存在。Go 的
-// EvalSymlinks 要求整条路径都存在,故目标缺失时逐级向上找到第一个可解析的现存
-// 父目录,再拼接余下词法片段并规范化;连根目录都无法解析则退化为 normalizePath。
+// realpathLike resolves a path with realpath(3) semantics: the last few segments may
+// not exist. Go's EvalSymlinks requires the whole path to exist, so when the target is
+// missing walk upward to the first resolvable existing parent, append the remaining
+// lexical segments and normalize; if even the root cannot be resolved, degrade to
+// normalizePath.
 func realpathLike(p string) string {
 	if resolved, err := filepath.EvalSymlinks(p); err == nil {
 		return resolved
@@ -87,8 +95,8 @@ func realpathLike(p string) string {
 	return normalizePath(p)
 }
 
-// normalizePath 只做词法规范化(分段、丢 '.'、栈式消解 '..'),不做符号链接解析,
-// 仅作为 realpath 失败时的回退。
+// normalizePath only performs lexical normalization (split segments, drop '.',
+// stack-resolve '..'), without symlink resolution, and is only the fallback when realpath fails.
 func normalizePath(p string) string {
 	var stack []string
 	for _, part := range strings.Split(p, "/") {
@@ -106,10 +114,10 @@ func normalizePath(p string) string {
 	return "/" + strings.Join(stack, "/")
 }
 
-// readOnlySystemDirs 是即便 AllowedDirs 后续被错配也绝对禁止写入的
-// 系统只读目录清单。覆盖 composefs 只读 mount(/usr /boot /etc)与
-// 伪文件系统(/proc /sys)与关键状态目录(/var/lib/rpm)。这些路径
-// 的写入会破坏 bootc 原子性或写入物理不可达位置。
+// readOnlySystemDirs is the list of system read-only directories that must never be
+// written even if AllowedDirs is later misconfigured. Covers composefs read-only mounts
+// (/usr /boot /etc), pseudo filesystems (/proc /sys), and critical state (/var/lib/rpm).
+// Writes to these paths break bootc atomicity or write to physically unreachable locations.
 var readOnlySystemDirs = []string{
 	"/proc",
 	"/sys",
@@ -119,9 +127,10 @@ var readOnlySystemDirs = []string{
 	"/var/lib/rpm",
 }
 
-// forbiddenWritePatterns 是即便父目录在白名单内也禁止写入的敏感文件
-// 通配清单。覆盖 PAM / 鉴权 / sudo 等任一被改即获权的关键路径。匹配
-// 规则:精确等于或前缀匹配(目录末尾带 '/' 视为"目录下所有文件")。
+// forbiddenWritePatterns is the sensitive-file glob list that must never be written
+// even when the parent dir is allowlisted. Covers critical paths where a change grants
+// power: PAM / auth / sudo. Matching rule: exact match or prefix match (a directory
+// ending in '/' means "all files under the directory").
 var forbiddenWritePatterns = []string{
 	"/etc/shadow",
 	"/etc/passwd",
@@ -131,28 +140,30 @@ var forbiddenWritePatterns = []string{
 	"/etc/pam.d/",
 }
 
-// ValidateWritePath 是 fs 写操作的二档粒度路径校验。
+// ValidateWritePath is the second-tier, finer-grained path validation for fs writes.
 //
-// 在 ValidatePath 既有规则(非空 / 拒空字节 / 必须绝对路径 / realpath
-// 解析 / AllowedDirs 前缀边界)之上,叠加三条额外约束:
+// On top of ValidatePath's existing rules (non-empty / no null bytes / absolute path /
+// realpath resolution / AllowedDirs prefix boundary), it adds three constraints:
 //
-//  1. 拒写只读系统目录(readOnlySystemDirs):即便 AllowedDirs 后续被
-//     错配放宽,/proc /sys /boot /usr /etc /var/lib/rpm 的写入依然
-//     绝对禁止——这些路径的写入要么破坏 bootc 原子性(composefs 只读
-//     mount),要么落点是伪文件系统(/proc /sys),要么直接拿到权限。
+//  1. reject writes to read-only system dirs (readOnlySystemDirs): even if AllowedDirs
+//     is later misconfigured wider, writes to /proc /sys /boot /usr /etc /var/lib/rpm
+//     stay absolutely forbidden — those writes either break bootc atomicity (composefs
+//     read-only mount), land on a pseudo filesystem (/proc /sys), or directly grant power.
 //
-//  2. 拒写敏感文件(forbiddenWritePatterns):PAM / shadow / sudoers 等
-//     通配路径直接拒绝,即便父目录在 AllowedDirs 内。这条防线独立于
-//     AllowedDirs,防止攻击者通过创建关键文件名直接获得系统控制。
+//  2. reject writes to sensitive files (forbiddenWritePatterns): PAM / shadow / sudoers
+//     glob paths are rejected outright even when the parent dir is in AllowedDirs. This
+//     line of defense is independent of AllowedDirs, preventing an attacker from gaining
+//     system control by creating a critical filename.
 //
-//  3. 强制完整 realpath:不允许 ValidatePath 的"末段不存在回退到词法
-//     规范化"分支——写操作目标必须真实存在或父目录必须可解析。理由:
-//     读可以 stat 失败的路径回退到词法校验(零副作用可恢复),写必须
-//     明确知道落到哪。这是写比读严的核心理由。
+//  3. require full realpath: disallow ValidatePath's "missing leaf falls back to lexical
+//     normalization" branch — a write target must exist or its parent must resolve. Why:
+//     reads can fall back to lexical checks on stat failure (zero side effects,
+//     recoverable), while writes must know exactly where they land. This is the core
+//     reason writes are stricter than reads.
 //
-// ValidateWritePath 不修改 AllowedDirs;消费方通过 pathguard.WithAllowedDirs
-// 在进程启动时扩展写白名单(参见 fs / shell / dupe / disk-clean 等插件
-// 的 applyPolicy 入口)。
+// ValidateWritePath does not modify AllowedDirs; consumers extend the write allowlist
+// at process startup through pathguard.WithAllowedDirs (see applyPolicy entry points
+// in fs / shell / dupe / disk-clean plugins).
 func ValidateWritePath(pathStr string) (string, error) {
 	if pathStr == "" {
 		return "", errors.New("Path must be a non-empty string.")
@@ -164,16 +175,16 @@ func ValidateWritePath(pathStr string) (string, error) {
 		return "", fmt.Errorf("Invalid path '%s': only absolute paths are permitted.", pathStr)
 	}
 
-	// 强制完整 realpath:若 EvalSymlinks 失败,立即拒绝。
-	// 末段不存在时回退"逐级解析最深现存父目录"的路径不允许用于写——
-	// 写必须明确知道落到哪个 inode,不能"猜目标"。
+	// Require full realpath: if EvalSymlinks fails, reject immediately.
+	// The "resolve deepest existing parent" fallback is forbidden for writes —
+	// writes must know exactly which inode they land on, never "guess the target".
 	canonicalPath, err := filepath.EvalSymlinks(pathStr)
 	if err != nil {
 		return "", fmt.Errorf("write denied: cannot resolve realpath for %q: %w", pathStr, err)
 	}
 
-	// 只读系统目录检查:realpath 后命中 readOnlySystemDirs 任一前缀或
-	// 精确等于,拒绝。
+	// Read-only system dir check: after realpath, reject a prefix hit or exact match
+	// against any readOnlySystemDirs entry.
 	for _, ro := range readOnlySystemDirs {
 		cleanRO := strings.TrimRight(ro, "/")
 		if canonicalPath == cleanRO || strings.HasPrefix(canonicalPath, cleanRO+"/") {
@@ -181,25 +192,25 @@ func ValidateWritePath(pathStr string) (string, error) {
 		}
 	}
 
-	// 敏感文件通配检查:realpath 后命中 forbiddenWritePatterns 任一
-	// 精确或前缀(目录型带 '/' 结尾视为子树匹配),拒绝。
+	// Sensitive-file glob check: after realpath, reject an exact or prefix hit in
+	// forbiddenWritePatterns (directory entries ending in '/' match the subtree).
 	for _, pat := range forbiddenWritePatterns {
 		cleanPat := strings.TrimRight(pat, "/")
 		if strings.HasSuffix(pat, "/") {
-			// 目录型通配:pattern = "/etc/sudoers.d/" → 匹配 "/etc/sudoers.d"
-			// 与其下任何文件。
+			// Directory glob: pattern = "/etc/sudoers.d/" → matches "/etc/sudoers.d"
+			// and any file under it.
 			if canonicalPath == cleanPat || strings.HasPrefix(canonicalPath, pat) {
 				return "", fmt.Errorf("write denied: path %q falls under forbidden write pattern %q", canonicalPath, pat)
 			}
 		} else {
-			// 文件型通配:精确等于。
+			// File glob: exact equality.
 			if canonicalPath == cleanPat {
 				return "", fmt.Errorf("write denied: path %q is a forbidden write target", canonicalPath)
 			}
 		}
 	}
 
-	// AllowedDirs 前缀边界检查(与 ValidatePath 一致)。
+	// AllowedDirs prefix boundary check (same as ValidatePath).
 	for _, allowed := range AllowedDirs {
 		allowedCanonical := realpathLike(allowed)
 		cleanAllowed := strings.TrimRight(allowedCanonical, "/")

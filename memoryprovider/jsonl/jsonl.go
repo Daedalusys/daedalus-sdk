@@ -1,8 +1,10 @@
-// Package jsonl 是 MemoryProvider 的 JSONL 文件后端(swappability=L1)。
+// Package jsonl is the JSONL file backend for MemoryProvider (swappability=L1).
 //
-// 落盘 = 一行一条 JSON、纯追加;删除写墓碑,不在原地改文件。开库时重放成内存
-// 索引并顺手压缩(墓碑 / 过期 / 半截尾行一并折叠掉),崩溃只可能损坏最后一行。
-// 语义边界见 README:只服务 ScopeUser、Search 恒不可用、每文件单实例。
+// On disk: one JSON per line, pure append; deletes write tombstones and never edit in
+// place. Opening replays into an in-memory index and compacts along the way (tombstones /
+// expired / truncated tail line folded away); a crash can only corrupt the last line.
+// Semantic boundary see README: serves ScopeUser only, Search always unavailable, one
+// instance per file.
 package jsonl
 
 import (
@@ -23,19 +25,19 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/slot"
 )
 
-// ErrInvalidKey 表示键不满足扁平命名空间约束(非空、不含空白)。
+// ErrInvalidKey means the key violates the flat namespace constraint (non-empty, no whitespace).
 var ErrInvalidKey = errors.New("memoryprovider/jsonl: 记忆键非法(不能为空且不能含空白)")
 
-// ErrInvalidValue 表示值不是合法 JSON:空值(或半截 JSON)写进去,下次重放就会
-// 变成一条读不出来的记录 —— 在写入口拒掉比留一颗定时炸弹好。
+// ErrInvalidValue means the value is not valid JSON: writing an empty value (or partial
+// JSON) would replay as an unreadable record — rejecting at the write entry beats planting a time bomb.
 var ErrInvalidValue = errors.New("memoryprovider/jsonl: 记忆值必须是合法 JSON")
 
-// Options 是构造开关。Now 供测试注入时钟,生产留空即用 time.Now。
+// Options are construction switches. Now lets tests inject a clock; nil in production means time.Now.
 type Options struct {
 	Now func() time.Time
 }
 
-// record 是落盘的一行。Deleted 为真时是墓碑,Value 无意义。
+// record is one persisted line. Deleted=true means a tombstone, Value is meaningless.
 type record struct {
 	Key     string               `json:"key"`
 	Value   json.RawMessage      `json:"value"`
@@ -45,26 +47,28 @@ type record struct {
 	Deleted bool                 `json:"deleted,omitempty"`
 }
 
-// Provider 是 JSONL 文件后端。
+// Provider is the JSONL file backend.
 //
-// 并发:同实例内串行化写入。**每文件单实例** —— 索引是 per-instance 的,
-// 同一路径开两个实例会各持一份旧索引(没有跨进程/跨实例锁)。
+// Concurrency: writes are serialized within one instance. **One instance per file** — the
+// index is per-instance; opening two instances on the same path gives each a stale index
+// (no cross-process/cross-instance lock).
 //
-// 持久性边界:写操作不 fsync。进程崩溃(含被 SIGKILL)最多损坏最后一行,
-// 下次开库会把它折掉;机器掉电可能丢掉 page cache 里尚未回写的若干行。
-// 需要"返回 nil 即已落盘"的调用方请显式 Close(它会 Sync)。
+// Durability boundary: writes do not fsync. A process crash (including SIGKILL) can at
+// worst corrupt the last line, folded away on next open; a power loss may lose some lines
+// still in page cache. Callers needing "return nil means already on disk" call Close
+// explicitly (it Syncs).
 type Provider struct {
 	path string
 	now  func() time.Time
 
 	mu      sync.Mutex
 	file    *os.File
-	entries map[string]record // scope\x00key → 最新记录
+	entries map[string]record // scope\x00key → latest record
 }
 
 var _ memoryprovider.Provider = (*Provider)(nil)
 
-// New 打开(不存在则创建)path 并重放成内存索引;需要时顺手压缩文件。
+// New opens (creating if absent) path and replays into an in-memory index, compacting the file if needed.
 func New(path string, opts Options) (*Provider, error) {
 	now := opts.Now
 	if now == nil {
@@ -82,7 +86,7 @@ func New(path string, opts Options) (*Provider, error) {
 	return p, nil
 }
 
-// load 重放文件并决定是否压缩。
+// load replays the file and decides whether to compact.
 func (p *Provider) load() error {
 	recs, truncated, err := readRecords(p.path)
 	if err != nil {
@@ -95,22 +99,22 @@ func (p *Provider) load() error {
 			continue
 		}
 		if p.expired(r) {
-			// 后写的记录覆盖先写的:这条已过期 ⇒ 这个键现在不存在。
+			// Later records overwrite earlier ones: if this one is expired ⇒ the key no longer exists.
 			delete(p.entries, k)
 			continue
 		}
 		p.entries[k] = r
 	}
-	// 压缩条件:尾部有半截写,或落盘行数与存活条数不一致(墓碑 / 过期 / 重复 Set)。
+	// Compaction condition: truncated tail, or persisted line count differs from live entry count (tombstone / expired / duplicate Set).
 	if truncated || len(recs) != len(p.entries) {
 		return p.rewrite()
 	}
 	return nil
 }
 
-// readRecords 只容忍**最后一行**不完整(写到一半被杀 / 掉电):那是追加式写入
-// 唯一可能损坏的位置。中间行损坏一律 fail-closed —— 静默跳过等于把「文件被
-// 改坏」伪装成「记忆自己丢了」。
+// readRecords tolerates only an incomplete **last line** (killed mid-write / power loss):
+// that is the only place an append-only write can corrupt. Corruption in a middle line is
+// fail-closed — silently skipping would disguise "file got corrupted" as "memory lost itself".
 func readRecords(path string) ([]record, bool, error) {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -143,14 +147,14 @@ func readRecords(path string) ([]record, bool, error) {
 	return out, false, nil
 }
 
-// rewrite 把存活记录写成新文件再原子替换。调用方已持有 p.mu 或尚未共享 p。
+// rewrite writes live records to a new file then atomically replaces. Caller already holds p.mu or p is not shared yet.
 func (p *Provider) rewrite() error {
 	tmp, err := os.CreateTemp(filepath.Dir(p.path), ".memory-*.tmp")
 	if err != nil {
 		return fmt.Errorf("memoryprovider/jsonl: 建临时文件失败: %w", err)
 	}
 	name := tmp.Name()
-	defer os.Remove(name) // rename 成功后这次删除失败,忽略
+	defer os.Remove(name) // after successful rename this cleanup failure is ignored
 	if err := tmp.Chmod(0o600); err != nil {
 		tmp.Close()
 		return fmt.Errorf("memoryprovider/jsonl: 设置临时文件权限失败: %w", err)
@@ -189,7 +193,7 @@ func (p *Provider) rewrite() error {
 	return nil
 }
 
-// Close 落盘并释放 fd。可重复调用。关闭后再写会报错。
+// Close flushes to disk and releases the fd. Safe to call repeatedly. Writing after close errors.
 func (p *Provider) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -208,11 +212,11 @@ func indexKey(scope memoryprovider.Scope, key string) string {
 	return string(scope) + "\x00" + key
 }
 
-// Swappability 声明替换上限:内置文件后端是 L1(重启时替换实现)。
+// Swappability declares the replacement ceiling: the builtin file backend is L1 (replaced on restart).
 func (p *Provider) Swappability() slot.Level { return slot.LevelRestart }
 
-// Get 按 scope+key 取一条;不存在或已过期都回 ErrKeyNotFound。
-// 返回的 Entry.TTL 是**写入时设定的原值**,不是剩余寿命。
+// Get retrieves one item by scope+key; absent or expired both return ErrKeyNotFound.
+// The returned Entry.TTL is the **original value set at write time**, not remaining lifetime.
 func (p *Provider) Get(_ context.Context, scope memoryprovider.Scope, key string) (memoryprovider.Entry, error) {
 	if err := checkScope(scope); err != nil {
 		return memoryprovider.Entry{}, err
@@ -229,7 +233,7 @@ func (p *Provider) Get(_ context.Context, scope memoryprovider.Scope, key string
 	return r.entry(), nil
 }
 
-// Set 追加写入一条记录。
+// Set appends one record.
 func (p *Provider) Set(_ context.Context, e memoryprovider.Entry) error {
 	if err := checkScope(e.Scope); err != nil {
 		return err
@@ -250,7 +254,7 @@ func (p *Provider) Set(_ context.Context, e memoryprovider.Entry) error {
 	return nil
 }
 
-// Delete 写墓碑;不存在或已过期回 ErrKeyNotFound(与 Get 同口径)。
+// Delete writes a tombstone; absent or expired returns ErrKeyNotFound (same criterion as Get).
 func (p *Provider) Delete(_ context.Context, scope memoryprovider.Scope, key string) error {
 	if err := checkScope(scope); err != nil {
 		return err
@@ -273,7 +277,7 @@ func (p *Provider) Delete(_ context.Context, scope memoryprovider.Scope, key str
 	return nil
 }
 
-// List 按 scope + 前缀列键(只回键,不回值),过期条目不计入。
+// List lists keys by scope + prefix (keys only, no values); expired entries excluded.
 func (p *Provider) List(_ context.Context, scope memoryprovider.Scope, prefix string) ([]string, error) {
 	if err := checkScope(scope); err != nil {
 		return nil, err
@@ -291,12 +295,12 @@ func (p *Provider) List(_ context.Context, scope memoryprovider.Scope, prefix st
 	return keys, nil
 }
 
-// Search 恒回 ErrSearchUnavailable:本后端没有语义检索,空结果不等于没命中。
+// Search always returns ErrSearchUnavailable: this backend has no semantic search; an empty result does not mean "no match".
 func (p *Provider) Search(_ context.Context, _ string, _ int) ([]memoryprovider.Entry, error) {
 	return nil, fmt.Errorf("%w: JSONL 文件后端不支持语义检索", memoryprovider.ErrSearchUnavailable)
 }
 
-// append 写一行。写入失败时内存索引不动,调用方看到的是完整失败。
+// append writes one line. On write failure the memory index is unchanged; the caller sees a complete failure.
 func (p *Provider) append(r record) error {
 	if p.file == nil {
 		return errors.New("memoryprovider/jsonl: provider 已关闭")
@@ -319,7 +323,7 @@ func (r record) entry() memoryprovider.Entry {
 	return memoryprovider.Entry{Key: r.Key, Value: r.Value, Scope: r.Scope, TTL: r.TTL}
 }
 
-// checkScope 只放行 user scope:跨用户/系统共享不在本实现范围内。
+// checkScope permits only user scope: cross-user/system sharing is outside this implementation.
 func checkScope(s memoryprovider.Scope) error {
 	if !s.Valid() || s != memoryprovider.ScopeUser {
 		return memoryprovider.ErrScopeDenied

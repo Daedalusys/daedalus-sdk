@@ -6,11 +6,12 @@ import (
 	"strings"
 )
 
-// ArgvSHA256 是「被批准的是哪条 argv」的规范指纹:逐元素用 NUL 连接后取 sha256。
+// ArgvSHA256 is the canonical fingerprint of "which argv was approved": sha256 over
+// elements joined with NUL.
 //
-// 分隔符必须是不可能出现在 argv 里的字节:用空格连接会让 ["a b"] 与 ["a","b"]
-// 撞成一个指纹,批准就绑到了另一条命令上。NUL 进不了 argv 元素(解析期已拒),
-// 所以这里的连接是单射的。
+// The separator must be a byte that cannot appear in argv: joining with spaces would
+// collide ["a b"] and ["a","b"], binding the approval to a different command. NUL
+// cannot enter argv elements (rejected at parse time), so this join is injective.
 func ArgvSHA256(argv []string) string {
 	sum := sha256.Sum256([]byte(strings.Join(argv, "\x00")))
 	return hex.EncodeToString(sum[:])
