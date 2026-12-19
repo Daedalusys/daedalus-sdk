@@ -1,4 +1,4 @@
-// 档位表配置:出厂预设、严格加载(未知键/非法值一律拒绝)、路径解析链。
+// Tier table configuration: factory presets, strict loading (unknown keys and invalid values are rejected), and the path resolution chain.
 package autonomy
 
 import (
@@ -14,28 +14,30 @@ import (
 )
 
 const (
-	// ProductionPath 是档位表的生产路径:改它需要 root,AI 写不了 /etc。
+	// ProductionPath is the production path of the tier table: changing it needs root, so AI cannot write under /etc.
 	ProductionPath = "/etc/daedalus/agent-autonomy.toml"
-	// EnvPath 覆盖档位表路径;值必须绝对路径(相对或空值直接报错)。
+	// EnvPath overrides the tier table path; the value must be absolute (relative or empty values are rejected).
 	EnvPath = "DAEDALUS_AUTONOMY_PATH"
 )
 
-// ErrNotFound 表示档位表不存在:调用方自行决定回退(缺省⇒全用出厂预设)。
+// ErrNotFound means the tier table does not exist; callers decide whether to fall back (default is factory presets only).
 var ErrNotFound = errors.New("autonomy: 档位表不存在")
 
-// ErrEnvNotAbsolute 表示覆盖变量存在但不是绝对路径:直接拒绝,不静默忽略。
+// ErrEnvNotAbsolute means the override variable exists but is not an absolute path: reject instead of silently ignoring it.
 var ErrEnvNotAbsolute = errors.New("autonomy: 覆盖变量为空值或非绝对路径")
 
-// Rule 是一条档位规则:作用域模式(可含 *)→ 请求档位。
-// Tier 是请求档位:写 auto 的仍要过 Classify 的降档条件,不满足则降为 confirm。
-// Relaxed 标记"显式放宽"(第三档降到第二档),只允许出现在 confirm 上。
+// Rule is a tier rule: scope pattern (may contain *) -> requested tier.
+// Tier is the requested tier: auto still passes Classify's downgrade condition
+// and becomes confirm when it does not hold.
+// Relaxed marks an explicit relaxation (human down to confirm) and is only
+// allowed on confirm.
 type Rule struct {
 	Scope   string
 	Tier    Tier
 	Relaxed bool
 }
 
-// Signer 是签发者及其签发上限;条子校验(名单/范围/时长/次数)在消费侧做。
+// Signer is a signer and its issuance limits; grant validation (lists, scope, TTL, uses) happens on the consumer side.
 type Signer struct {
 	User     string
 	MaxScope []string
@@ -43,7 +45,7 @@ type Signer struct {
 	MaxUses  int
 }
 
-// Config 是档位表全量:出厂预设 + 用户规则 + 危险名单 + 签发者名单。
+// Config is the complete tier table: factory presets + user rules + deny lists + signer lists.
 type Config struct {
 	Presets     []Rule
 	Rules       []Rule
@@ -53,16 +55,18 @@ type Config struct {
 	DenySigners []string
 }
 
-// Default 返回出厂配置:只有内置预设,用户规则/危险名单/签发者名单为空。
+// Default returns the factory configuration: built-in presets only, with empty user rules, deny lists and signer lists.
 func Default() Config {
 	return Config{Presets: defaultPresets()}
 }
 
-// defaultPresets 是出厂预设表:保守、fail-closed(未命中 ⇒ 第三档)。
+// defaultPresets is the factory preset table: conservative and fail-closed
+// (no match falls to the third tier).
 //
-// 表里 systemd:user 的 start 写作"confirm(条件成立时降 auto)";本包把 auto
-// 统一实现为"仅在降档条件成立时生效,否则降为 confirm",预设与用户规则
-// 一视同仁,所以此处直接存 auto。
+// The systemd:user start entry is semantically "confirm (auto when the
+// downgrade condition holds)". This package implements auto uniformly as
+// "active only when the downgrade condition holds, otherwise confirm" for
+// presets and user rules alike, so auto is stored directly here.
 func defaultPresets() []Rule {
 	rules := []Rule{
 		{Scope: "systemd:user:start:*", Tier: TierAuto},
@@ -71,7 +75,7 @@ func defaultPresets() []Rule {
 		{Scope: "systemd:user:enable:*", Tier: TierConfirm},
 		{Scope: "systemd:user:disable:*", Tier: TierConfirm},
 	}
-	// systemd:system 的"任意动作"按词表逐条 human 落地。
+	// Every systemd:system action is explicitly human, derived from the vocabulary.
 	for _, action := range actionVocabulary {
 		rules = append(rules, Rule{Scope: "systemd:system:" + action + ":*", Tier: TierHuman})
 	}
@@ -86,7 +90,7 @@ func defaultPresets() []Rule {
 			rules = append(rules, Rule{Scope: runtime + ":" + action + ":*", Tier: TierHuman})
 		}
 	}
-	// flatpak/snap 的版本类动作(含 install/remove)一律第三档:换版本=装包。
+	// Version-changing flatpak/snap actions (including install/remove) are always human: changing version installs a package.
 	for _, runtime := range []string{"flatpak", "snap"} {
 		for _, action := range []string{"update", "install", "remove"} {
 			rules = append(rules, Rule{Scope: runtime + ":" + action + ":*", Tier: TierHuman})
@@ -95,9 +99,11 @@ func defaultPresets() []Rule {
 	return rules
 }
 
-// Load 解析档位表文件。文件不存在 ⇒ ErrNotFound(调用方自行决定回退);
-// 语法错/未知键/非法值 ⇒ error(绝不退回默认:配置事故不得静默放宽自主权)。
-// 合法文件只覆盖用户规则/危险名单/签发者名单,出厂预设恒来自 Default()。
+// Load parses a tier table file. A missing file returns ErrNotFound (callers
+// decide whether to fall back); syntax errors, unknown keys and invalid values
+// return an error (never fall back to defaults: config accidents must not
+// silently relax autonomy). A valid file overrides only user rules, deny lists
+// and signer lists; factory presets always come from Default().
 func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -126,8 +132,8 @@ func Load(path string) (*Config, error) {
 	return &cfg, nil
 }
 
-// LoadConfigured 解析档位表路径:env 覆盖(必须绝对路径)→ 生产路径。
-// 两者都不存在 ⇒ ErrNotFound。
+// LoadConfigured resolves the tier table path: env override (must be absolute)
+// then the production path. Missing files return ErrNotFound.
 func LoadConfigured() (*Config, error) {
 	if v, ok := os.LookupEnv(EnvPath); ok {
 		if !filepath.IsAbs(v) {
@@ -138,7 +144,7 @@ func LoadConfigured() (*Config, error) {
 	return Load(ProductionPath)
 }
 
-// fileConfig 是档位表文件的结构;字段名即 TOML 键,未知键由 Undecoded 拦下。
+// fileConfig is the tier table file structure; field tags are the TOML keys, and Undecoded catches unknown keys.
 type fileConfig struct {
 	Deny        []string     `toml:"deny"`
 	DenyNames   []string     `toml:"deny_names"`
@@ -147,14 +153,14 @@ type fileConfig struct {
 	Signers     []fileSigner `toml:"signer"`
 }
 
-// fileRule 是用户规则段([[rule]])。
+// fileRule is a user rule section ([[rule]]).
 type fileRule struct {
 	Scope   string `toml:"scope"`
 	Tier    string `toml:"tier"`
 	Relaxed bool   `toml:"relaxed"`
 }
 
-// fileSigner 是签发者段([[signer]])。
+// fileSigner is a signer section ([[signer]]).
 type fileSigner struct {
 	User     string   `toml:"user"`
 	MaxScope []string `toml:"max_scope"`
@@ -162,8 +168,10 @@ type fileSigner struct {
 	MaxUses  int      `toml:"max_uses"`
 }
 
-// apply 校验文件内容并写入配置;任何非法取值都返回 error(不退默认)。
-// 每个面都是整体赋值,不复用调用方已有的切片,避免同一 Config 被复用后静默叠加。
+// apply validates file contents and writes the configuration; any invalid
+// value returns an error (no fallback to defaults). Each surface is assigned as
+// a whole instead of appending to caller-owned slices, so reusing a Config
+// cannot silently accumulate entries.
 func (c *Config) apply(file fileConfig) error {
 	rules := make([]Rule, 0, len(file.Rules))
 	for i, rule := range file.Rules {
@@ -180,7 +188,7 @@ func (c *Config) apply(file fileConfig) error {
 		default:
 			return fmt.Errorf("第 %d 条 rule 的 tier %q 非法(只允许 auto/confirm/human)", i+1, rule.Tier)
 		}
-		// relaxed 是"显式放宽"的审计标记:只允许落在 confirm 上。
+		// relaxed is an audit marker for an explicit relaxation and is only valid on confirm.
 		if rule.Relaxed && tier != TierConfirm {
 			return fmt.Errorf("第 %d 条 rule 的 relaxed=true 只能出现在 tier=\"confirm\" 上", i+1)
 		}
@@ -211,8 +219,9 @@ func (c *Config) apply(file fileConfig) error {
 	c.DenyNames = names
 
 	signers := make([]Signer, 0, len(file.Signers))
-	// 同名签发者只允许一条:否则"再加一条更严的条目"会因首条命中而静默失效,
-	// 配置看起来更严、实际更松。
+	// A signer name may appear only once: otherwise a later stricter entry would
+	// silently lose to the first match, making the config look stricter while
+	// actually relaxing it.
 	seenUsers := make(map[string]int, len(file.Signers))
 	for i, signer := range file.Signers {
 		if strings.TrimSpace(signer.User) == "" {
@@ -223,13 +232,14 @@ func (c *Config) apply(file fileConfig) error {
 		}
 		seenUsers[signer.User] = i + 1
 		parsed := Signer{User: signer.User, MaxUses: signer.MaxUses}
-		// 上限必须显式写正数:缺省/0 若被当成"不限制",等于"少写一个字段就放宽"。
+		// Limits must be explicitly positive: treating missing/0 as unlimited would let omitting a field relax policy.
 		if parsed.MaxUses <= 0 {
 			return fmt.Errorf("第 %d 个 signer 的 max_uses 必须为正(缺省/0 不表示不限制)", i+1)
 		}
 		for j, maxScope := range signer.MaxScope {
-			// 与消费侧同一套严格语法:加载期放行的形态必须真的能签出条子,
-			// 否则会变成"配置说 OK、签发永远失败"的静默死配置。
+			// Same strict grammar as the consumer side: anything accepted at load
+			// time must be issuable as a grant, otherwise the config silently
+			// accepts scopes that can never be signed.
 			scope, err := ParseScope(maxScope)
 			if err != nil {
 				return fmt.Errorf("第 %d 个 signer 的第 %d 条 max_scope 非法(必须是含动作段的严格作用域): %w", i+1, j+1, err)

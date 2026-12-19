@@ -1,9 +1,10 @@
-// pack.go: 目录 → daedalus-plugin zip 打包器。
+// pack.go: directory -> daedalus-plugin zip packager.
 //
-// 打包流程:读取 srcDir/daedalus.plugin.json 并校验 → 递归收集包内文件
-// (拒绝符号链接与非常规文件)→ 计算每个条目的 sha256 注入 manifest 的
-// checksums 字段(manifest 自身以"剔除 checksums 后的规范化 JSON"参与哈希,
-// 打破自引用)→ 以确定性顺序写出 zip,保留可执行位。
+// Pack flow: read and validate srcDir/daedalus.plugin.json -> recursively
+// collect package files (rejecting symlinks and non-regular files) -> compute
+// each entry's sha256 and inject it into the manifest's checksums field (the
+// manifest hashes its own canonical JSON with checksums removed, breaking the
+// self-reference) -> write the zip in deterministic order, preserving exec bits.
 package plugin
 
 import (
@@ -21,25 +22,27 @@ import (
 	archivezip "archive/zip"
 )
 
-// zipEpoch 是包内所有条目的固定修改时间戳(MS-DOS 时间合法下限):
-// 同输入目录两次打包产出逐字节相同的 zip。
+// zipEpoch is the fixed modification timestamp for all entries (the MS-DOS
+// epoch lower bound), so packing the same input directory twice yields a
+// byte-identical zip.
 var zipEpoch = time.Date(1980, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// MaxManifestSize 是 manifest 文件的读取上限(1 MiB):
-// 防恶意/失控的清单文件耗尽内存(zip 条目本身在打包时不做解压放大攻击面)。
+// MaxManifestSize is the manifest read limit (1 MiB): prevents a malicious or
+// runaway manifest from exhausting memory (zip entries are not decompressed
+// during packing, so they add no extraction amplification surface).
 const MaxManifestSize = 1 << 20
 
 var checksumPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 func validChecksum(sum string) bool { return checksumPattern.MatchString(sum) }
 
-// Sha256Hex 返回数据字节的 "sha256:<hex>" 摘要(打包器与校验器共用)。
+// Sha256Hex returns the "sha256:<hex>" digest of data bytes (shared by packager and verifier).
 func Sha256Hex(data []byte) string {
 	sum := sha256.Sum256(data)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// readFileLimited 读取至多 limit 字节;超出即报错(不静默截断)。
+// readFileLimited reads at most limit bytes; exceeding it errors (never silently truncates).
 func readFileLimited(path string, limit int64) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -57,18 +60,19 @@ func readFileLimited(path string, limit int64) ([]byte, error) {
 }
 
 type packEntry struct {
-	name string // zip 内 POSIX 相对路径
-	path string // 磁盘绝对路径
+	name string // POSIX relative path inside the zip
+	path string // absolute path on disk
 	mode os.FileMode
 }
 
-// manifestSelfHash 计算 manifest 的规范化自摘要:
-// 把 Checksums 置 nil 后用 encoding/json 序列化(Go 对 struct 按字段声明序、
-// 对 map 按键升序输出,结果确定),再取 sha256。校验端用同一规则还原。
+// manifestSelfHash computes the manifest's canonical self-digest: set Checksums
+// to nil, marshal with encoding/json (Go emits struct fields in declaration
+// order and map keys in sorted order, so output is deterministic), then sha256.
+// The verifier reconstructs it with the same rule.
 func manifestSelfHash(m *Manifest) (string, error) {
 	clone := *m
 	clone.Checksums = nil
-	// Entrypoint/Tools 空切片与 nil 在 omitempty 下坍缩,不影响规范化。
+	// Empty slices and nil for Entrypoint/Tools collapse under omitempty, so canonicalization is unaffected.
 	clone.Permissions = normalizePermissions(clone.Permissions)
 	data, err := json.Marshal(&clone)
 	if err != nil {
@@ -77,8 +81,8 @@ func manifestSelfHash(m *Manifest) (string, error) {
 	return Sha256Hex(data), nil
 }
 
-// normalizePermissions 把空切片归一为 nil,保证规范化 JSON 稳定
-// (打包写入的 [] 与校验重解析得到的 [] 哈希一致)。
+// normalizePermissions collapses empty slices to nil so canonical JSON is
+// stable (a [] written by pack and a [] from verified re-parse hash the same).
 func normalizePermissions(p *Permissions) *Permissions {
 	if p == nil {
 		return nil
@@ -99,8 +103,8 @@ func normalizePermissions(p *Permissions) *Permissions {
 	return &out
 }
 
-// Pack 把 srcDir 打成 outPath 处的 daedalus-plugin zip 包。
-// 返回注入 checksums 之后的最终 manifest,供 CLI 打印摘要。
+// Pack packages srcDir into a daedalus-plugin zip at outPath and returns the
+// final manifest with checksums injected, for the CLI to print a summary.
 func Pack(srcDir, outPath string) (*Manifest, error) {
 	m, err := LoadManifestFile(filepath.Join(srcDir, ManifestFileName))
 	if err != nil {
@@ -150,8 +154,9 @@ func Pack(srcDir, outPath string) (*Manifest, error) {
 	return &final, nil
 }
 
-// collectEntries 递归收集 srcDir 下的普通文件(不含 manifest 本体),
-// 按名称排序保证 zip 输出确定性;拒绝符号链接与设备/管道等特殊文件。
+// collectEntries recursively collects regular files under srcDir (excluding the
+// manifest itself), sorted by name for deterministic zip output; rejects
+// symlinks and special files such as devices or pipes.
 func collectEntries(srcDir string) ([]packEntry, error) {
 	info, err := os.Stat(srcDir)
 	if err != nil || !info.IsDir() {
@@ -171,11 +176,11 @@ func collectEntries(srcDir string) ([]packEntry, error) {
 			if rel == "." {
 				return nil
 			}
-			// 目录本身不作为 zip 条目:条目名自带前缀目录,拒绝空目录条目歧义。
+			// Directories are not zip entries: entry names carry their prefix directories, avoiding empty-dir ambiguity.
 			return nil
 		}
 		if rel == ManifestFileName {
-			return nil // manifest 单独注入 checksums 后写入。
+			return nil // manifest is written separately after checksum injection.
 		}
 		fi, err := d.Info()
 		if err != nil {
@@ -200,8 +205,8 @@ func collectEntries(srcDir string) ([]packEntry, error) {
 	return entries, nil
 }
 
-// writeZip 写出 zip:内容文件按排序顺序,manifest 置于最后,
-// 文件模式原样保留(executable 的可执行位随之入包)。
+// writeZip writes the zip: content files in sorted order, manifest last, with
+// file modes preserved as-is (so the executable's exec bit enters the package).
 func writeZip(outPath string, entries []packEntry, m *Manifest) error {
 	out, err := os.Create(outPath)
 	if err != nil {
@@ -213,7 +218,7 @@ func writeZip(outPath string, entries []packEntry, m *Manifest) error {
 		hdr := &archivezip.FileHeader{
 			Name:     name,
 			Method:   archivezip.Deflate,
-			Modified: zipEpoch, // 固定时间戳,保证同输入同输出(可复现包)。
+			Modified: zipEpoch, // fixed timestamp for identical input -> identical output (reproducible package).
 		}
 		hdr.SetMode(mode)
 		w, err := zw.CreateHeader(hdr)
@@ -231,10 +236,12 @@ func writeZip(outPath string, entries []packEntry, m *Manifest) error {
 				return fmt.Errorf("无法读取 %s: %w", src, err)
 			}
 			defer f.Close()
-			// TOCTOU 防线:checksums 是此前独立一遍磁盘读算出的;若文件在
-			// "算摘要"与"写 zip"之间被改,zip 会带上新内容而 manifest 记着旧
-			// 摘要——产出一个自洽承诺之外的包。写出时边拷边哈希,与 manifest
-			// 记录不符即失败(fail-closed,宁可报错不出不一致包)。
+			// TOCTOU defense: checksums were computed in an earlier disk pass; if a
+			// file changes between digesting and writing the zip, the zip would
+			// carry new content while the manifest records the old digest,
+			// producing a package outside its own promise. Hash while copying and
+			// fail on mismatch with the manifest (fail-closed: never emit an
+			// inconsistent package).
 			h := sha256.New()
 			if _, err := io.Copy(io.MultiWriter(w, h), f); err != nil {
 				return fmt.Errorf("写入 zip 条目 %s 失败: %w", e.name, err)

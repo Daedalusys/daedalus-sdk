@@ -7,7 +7,8 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/autonomy"
 )
 
-// mustScope 解析失败即测试失败:作用域是判定的前提,不该在用例里出现非法值。
+// mustScope fails the test on a parse error: a valid scope is a precondition
+// for classification, so test cases should not contain malformed ones.
 func mustScope(t *testing.T, s string) autonomy.Scope {
 	t.Helper()
 	scope, err := autonomy.ParseScope(s)
@@ -17,7 +18,7 @@ func mustScope(t *testing.T, s string) autonomy.Scope {
 	return scope
 }
 
-// userAttrs 是属性已知的用户域样本;需要别的组合时在其副本上覆写字段。
+// userAttrs is a known-attribute user-domain sample; overwrite fields on a copy for other combinations.
 func userAttrs() autonomy.Attributes {
 	return autonomy.Attributes{Domain: "user", Known: true}
 }
@@ -25,7 +26,7 @@ func userAttrs() autonomy.Attributes {
 func TestClassifyOrder(t *testing.T) {
 	known := userAttrs()
 
-	// (a) 危险名单优先于一切:命中即第三档。
+	// (a) The deny list takes precedence over everything: a hit is the third tier.
 	cfg := autonomy.Default()
 	cfg.Deny = []string{"systemd:user:db-*"}
 	got := cfg.Classify(mustScope(t, "systemd:user:start:db-1.service"), known)
@@ -33,14 +34,14 @@ func TestClassifyOrder(t *testing.T) {
 		t.Fatalf("危险名单命中判定漂移: %+v", got)
 	}
 
-	// (b) systemd:system 域不可放宽。
+	// (b) The systemd:system domain cannot be relaxed.
 	defaults := autonomy.Default()
 	got = defaults.Classify(mustScope(t, "systemd:system:restart:nginx.service"), known)
 	if got.Tier != autonomy.TierHuman || got.Reason != autonomy.ReasonDomain {
 		t.Fatalf("system 域判定漂移: %+v", got)
 	}
 
-	// (c) 用户规则命中即取其档位。
+	// (c) A matching user rule supplies the tier.
 	cfg = autonomy.Default()
 	cfg.Rules = []autonomy.Rule{{Scope: "systemd:user:start:myapp.service", Tier: autonomy.TierConfirm}}
 	got = cfg.Classify(mustScope(t, "systemd:user:start:myapp.service"), known)
@@ -51,13 +52,13 @@ func TestClassifyOrder(t *testing.T) {
 		t.Fatalf("confirm 档未给出所需作用域原文: %+v", got.RequiredScope)
 	}
 
-	// (d) 出厂预设命中即取其档位。
+	// (d) A matching factory preset supplies the tier.
 	got = defaults.Classify(mustScope(t, "systemd:user:restart:web.service"), known)
 	if got.Tier != autonomy.TierConfirm || got.Reason != autonomy.ReasonPreset {
 		t.Fatalf("预设判定漂移: %+v", got)
 	}
 
-	// (e) 都没命中 ⇒ fail-closed 到第三档。
+	// (e) No match fails closed to the third tier.
 	got = defaults.Classify(mustScope(t, "systemd:user:install:myapp.service"), known)
 	if got.Tier != autonomy.TierHuman || got.Reason != autonomy.ReasonFallback {
 		t.Fatalf("兜底判定漂移: %+v", got)
@@ -116,7 +117,7 @@ func TestUnknownAttributesAreMostRestrictive(t *testing.T) {
 	}
 }
 
-// TestUnknownAttributesBlockUserRules 钉住属性未知的无条件性:用户规则也不例外。
+// TestUnknownAttributesBlockUserRules pins that unknown attributes are unconditional: user rules are not exempt.
 func TestUnknownAttributesBlockUserRules(t *testing.T) {
 	cfg := autonomy.Default()
 	cfg.Rules = []autonomy.Rule{{Scope: "systemd:user:start:myapp.service", Tier: autonomy.TierConfirm}}
@@ -129,7 +130,8 @@ func TestUnknownAttributesBlockUserRules(t *testing.T) {
 	}
 }
 
-// TestNonUserAttributeDomainIsHuman 钉住属性域只认字面 "user":其余取值一律第三档。
+// TestNonUserAttributeDomainIsHuman pins that the attribute domain accepts only
+// the literal "user": every other value is the third tier.
 func TestNonUserAttributeDomainIsHuman(t *testing.T) {
 	cfg := autonomy.Default()
 	target := mustScope(t, "systemd:user:start:myapp.service")
@@ -141,14 +143,15 @@ func TestNonUserAttributeDomainIsHuman(t *testing.T) {
 		}
 	}
 
-	// 字面 "user" 才放行到预设(auto 仍需降档条件)。
+	// Only the literal "user" reaches presets (auto still needs the downgrade condition).
 	got := cfg.Classify(target, autonomy.Attributes{Domain: "user", Known: true, Enabled: true})
 	if got.Tier != autonomy.TierAuto || got.Reason != autonomy.ReasonPreset {
 		t.Fatalf("字面 user 域应走预设: %+v", got)
 	}
 }
 
-// TestMalformedRuleFailsClosed 钉住坏规则不得静默跳过:与坏名单条目同向 fail-closed。
+// TestMalformedRuleFailsClosed pins that malformed rules must not be silently
+// skipped: fail closed, same direction as malformed deny-list entries.
 func TestMalformedRuleFailsClosed(t *testing.T) {
 	target := mustScope(t, "systemd:user:start:myapp.service")
 	cases := []struct {
@@ -170,7 +173,8 @@ func TestMalformedRuleFailsClosed(t *testing.T) {
 	}
 }
 
-// TestPresetTablePinned 逐行钉死出厂预设表(scope + 档位),改坏任何一行都会变红。
+// TestPresetTablePinned pins the factory preset table row by row (scope + tier);
+// changing any row turns the test red.
 func TestPresetTablePinned(t *testing.T) {
 	want := []autonomy.Rule{
 		{Scope: "systemd:user:start:*", Tier: autonomy.TierAuto},
@@ -211,7 +215,7 @@ func TestPresetTablePinned(t *testing.T) {
 	}
 }
 
-// TestPresetClassifyRowByRow 逐行断言预设经 Classify 的实际档位与来源。
+// TestPresetClassifyRowByRow asserts each preset's actual tier and reason through Classify.
 func TestPresetClassifyRowByRow(t *testing.T) {
 	sys := func() autonomy.Attributes { return autonomy.Attributes{Domain: "system", Known: true} }
 	cases := []struct {
@@ -220,14 +224,14 @@ func TestPresetClassifyRowByRow(t *testing.T) {
 		wantTier   autonomy.Tier
 		wantReason string
 	}{
-		// systemd:user:start 存 auto,实际档位由降档条件决定。
+		// systemd:user:start stores auto; the downgrade condition decides the actual tier.
 		{"systemd:user:start:myapp.service", autonomy.Attributes{Domain: "user", Known: true, Enabled: true}, autonomy.TierAuto, autonomy.ReasonPreset},
 		{"systemd:user:start:myapp.service", userAttrs(), autonomy.TierConfirm, autonomy.ReasonPreset},
 		{"systemd:user:stop:myapp.service", userAttrs(), autonomy.TierConfirm, autonomy.ReasonPreset},
 		{"systemd:user:restart:myapp.service", userAttrs(), autonomy.TierConfirm, autonomy.ReasonPreset},
 		{"systemd:user:enable:myapp.service", userAttrs(), autonomy.TierConfirm, autonomy.ReasonPreset},
 		{"systemd:user:disable:myapp.service", userAttrs(), autonomy.TierConfirm, autonomy.ReasonPreset},
-		// systemd:system 全部 8 个动作:域闸门先于预设,一律第三档。
+		// All 8 systemd:system actions: the domain gate precedes presets and always yields the third tier.
 		{"systemd:system:start:nginx.service", sys(), autonomy.TierHuman, autonomy.ReasonDomain},
 		{"systemd:system:stop:nginx.service", sys(), autonomy.TierHuman, autonomy.ReasonDomain},
 		{"systemd:system:restart:nginx.service", sys(), autonomy.TierHuman, autonomy.ReasonDomain},
@@ -236,30 +240,30 @@ func TestPresetClassifyRowByRow(t *testing.T) {
 		{"systemd:system:remove:nginx.service", sys(), autonomy.TierHuman, autonomy.ReasonDomain},
 		{"systemd:system:update:nginx.service", sys(), autonomy.TierHuman, autonomy.ReasonDomain},
 		{"systemd:system:install:nginx.service", sys(), autonomy.TierHuman, autonomy.ReasonDomain},
-		// sysvinit。
+		// sysvinit.
 		{"sysvinit:start:nginx", userAttrs(), autonomy.TierConfirm, autonomy.ReasonPreset},
 		{"sysvinit:stop:nginx", userAttrs(), autonomy.TierConfirm, autonomy.ReasonPreset},
 		{"sysvinit:restart:nginx", userAttrs(), autonomy.TierConfirm, autonomy.ReasonPreset},
-		// podman。
+		// podman.
 		{"podman:start:test-web", userAttrs(), autonomy.TierConfirm, autonomy.ReasonPreset},
 		{"podman:stop:test-web", userAttrs(), autonomy.TierConfirm, autonomy.ReasonPreset},
 		{"podman:restart:test-web", userAttrs(), autonomy.TierConfirm, autonomy.ReasonPreset},
 		{"podman:remove:test-web", userAttrs(), autonomy.TierHuman, autonomy.ReasonPreset},
 		{"podman:update:test-web", userAttrs(), autonomy.TierHuman, autonomy.ReasonPreset},
-		// docker。
+		// docker.
 		{"docker:start:test-web", userAttrs(), autonomy.TierConfirm, autonomy.ReasonPreset},
 		{"docker:stop:test-web", userAttrs(), autonomy.TierConfirm, autonomy.ReasonPreset},
 		{"docker:restart:test-web", userAttrs(), autonomy.TierConfirm, autonomy.ReasonPreset},
 		{"docker:remove:test-web", userAttrs(), autonomy.TierHuman, autonomy.ReasonPreset},
 		{"docker:update:test-web", userAttrs(), autonomy.TierHuman, autonomy.ReasonPreset},
-		// flatpak / snap 的版本类动作一律第三档。
+		// flatpak / snap version-changing actions are always the third tier.
 		{"flatpak:update:org.mozilla.firefox", userAttrs(), autonomy.TierHuman, autonomy.ReasonPreset},
 		{"flatpak:install:org.mozilla.firefox", userAttrs(), autonomy.TierHuman, autonomy.ReasonPreset},
 		{"flatpak:remove:org.mozilla.firefox", userAttrs(), autonomy.TierHuman, autonomy.ReasonPreset},
 		{"snap:update:firefox", userAttrs(), autonomy.TierHuman, autonomy.ReasonPreset},
 		{"snap:install:firefox", userAttrs(), autonomy.TierHuman, autonomy.ReasonPreset},
 		{"snap:remove:firefox", userAttrs(), autonomy.TierHuman, autonomy.ReasonPreset},
-		// 兜底:词表内动作但预设未覆盖。
+		// Fallback: an action in the vocabulary but not covered by presets.
 		{"systemd:user:install:myapp.service", userAttrs(), autonomy.TierHuman, autonomy.ReasonFallback},
 		{"podman:enable:test-web", userAttrs(), autonomy.TierHuman, autonomy.ReasonFallback},
 	}
@@ -272,8 +276,9 @@ func TestPresetClassifyRowByRow(t *testing.T) {
 	}
 }
 
-// TestPresetStartStoredAutoButClassifyDowngrades 把「预设存 auto、实际档位由降档条件决定」
-// 的取舍固化成契约:导出字段 Presets 看到的是请求档位,不是最终档位。
+// TestPresetStartStoredAutoButClassifyDowngrades pins the trade-off "presets
+// store auto, the downgrade condition decides the actual tier": the exported
+// Presets field holds the requested tier, not the final one.
 func TestPresetStartStoredAutoButClassifyDowngrades(t *testing.T) {
 	var stored autonomy.Tier
 	for _, rule := range autonomy.Default().Presets {
@@ -309,7 +314,7 @@ func TestHumanCannotBeRelaxedToAuto(t *testing.T) {
 	}
 }
 
-// TestDenyNamesPrefixHit 钉住裸名前缀语义:与 fleet 的 high_risk_services 同形。
+// TestDenyNamesPrefixHit pins bare-name prefix semantics, matching fleet's high_risk_services.
 func TestDenyNamesPrefixHit(t *testing.T) {
 	cfg := autonomy.Default()
 	cfg.DenyNames = []string{"sshd"}
@@ -323,7 +328,8 @@ func TestDenyNamesPrefixHit(t *testing.T) {
 	}
 }
 
-// TestMalformedDenyEntryFailsClosed 钉住坏名单条目按命中处理:安全名单不得静默失效。
+// TestMalformedDenyEntryFailsClosed pins that malformed deny-list entries count
+// as hits: the safety list must not silently fail open.
 func TestMalformedDenyEntryFailsClosed(t *testing.T) {
 	cfg := autonomy.Default()
 	cfg.Deny = []string{"systemd:unknown-runtime:db-*"}
@@ -333,7 +339,7 @@ func TestMalformedDenyEntryFailsClosed(t *testing.T) {
 	}
 }
 
-// TestHighRiskAttributeIsHuman 钉住机器高危属性:不可放宽。
+// TestHighRiskAttributeIsHuman pins that the machine high-risk attribute cannot be relaxed.
 func TestHighRiskAttributeIsHuman(t *testing.T) {
 	cfg := autonomy.Default()
 	attrs := userAttrs()

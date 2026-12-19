@@ -1,5 +1,6 @@
-// 信封层测试:Object 线上契约金样逐字节锁定 + 两类载荷的投影形态 +
-// 条件写回与标签筛选语义。
+// Envelope tests: byte-level golden locking of the Object wire contract,
+// projection shapes for both payload kinds, condition write-back and label
+// selector semantics.
 package objectmodel
 
 import (
@@ -9,8 +10,9 @@ import (
 	"time"
 )
 
-// TestObject_GoldenRoundTrip 锁定 Object 全字段 JSON 逐字节形态(键序 = 字段
-// 声明序),与 daedalus-core controller 侧金样同源同值。
+// TestObject_GoldenRoundTrip locks the byte-level JSON shape of Object with all
+// fields (key order = field declaration order), same source and values as the
+// golden sample on the daedalus-core controller side.
 func TestObject_GoldenRoundTrip(t *testing.T) {
 	t.Parallel()
 	obj := Object{
@@ -53,9 +55,10 @@ func TestObject_GoldenRoundTrip(t *testing.T) {
 	}
 }
 
-// TestObject_OmitEmpty 锁定零值形态:未填充的标签/条件/属性一律缺席,api_version
-// 无版本化需求但仍恒出现(不加 omitempty,保持 core 侧线上契约逐字节不变),
-// generation 与 observed_generation 作为计数器恒出现(零值也是有效信息)。
+// TestObject_OmitEmpty locks the zero-value shape: unfilled labels/conditions/
+// properties are absent; api_version has no versioning need but always appears
+// (no omitempty, keeping the core-side wire contract byte-identical), and
+// generation / observed_generation always appear as counters (zero is valid info).
 func TestObject_OmitEmpty(t *testing.T) {
 	t.Parallel()
 	obj := Resource{Kind: KindService, Name: "sshd", DesiredState: "active"}.Object()
@@ -69,8 +72,8 @@ func TestObject_OmitEmpty(t *testing.T) {
 	}
 }
 
-// TestResource_Object_Projection 断言声明投影只搬 kind/name/desired_state,
-// 不预先造 Labels/Annotations/Generation 的值(摆字段等用途反模式)。
+// TestResource_Object_Projection asserts declaration projection moves only
+// kind/name/desired_state and never pre-populates Labels/Annotations/Generation.
 func TestResource_Object_Projection(t *testing.T) {
 	t.Parallel()
 	obj := Resource{Kind: KindPackage, Name: "nginx", DesiredState: "latest"}.Object()
@@ -89,8 +92,8 @@ func TestResource_Object_Projection(t *testing.T) {
 	}
 }
 
-// TestServiceState_Object_Projection 断言观测载荷投影无损:Properties 与
-// Conditions 全部落 status,不丢键。
+// TestServiceState_Object_Projection asserts lossless observation projection:
+// all Properties and Conditions land in status, with no dropped keys.
 func TestServiceState_Object_Projection(t *testing.T) {
 	t.Parallel()
 	cond := Condition{Type: "Ready", Status: ConditionTrue, LastTransitionTime: time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC)}
@@ -111,7 +114,7 @@ func TestServiceState_Object_Projection(t *testing.T) {
 	if !reflect.DeepEqual(obj.Status.Conditions, st.Conditions) {
 		t.Fatalf("Conditions 丢失: %#v", obj.Status.Conditions)
 	}
-	// 返回值与源切片不得共享底层数组,否则消费方改条件会回写观测载荷。
+	// The return value must not share backing arrays with the source, or consumer condition edits would write back into the observation payload.
 	obj.Status.Conditions[0].Status = ConditionFalse
 	if st.Conditions[0].Status != ConditionTrue {
 		t.Fatal("Conditions 投影与源共享底层数组")
@@ -122,8 +125,9 @@ func TestServiceState_Object_Projection(t *testing.T) {
 	}
 }
 
-// TestStatus_UpsertCondition 锁定条件写回语义:同 Status 只换 reason 不得刷新
-// 转换时刻,Status 变化必须刷新,新类型追加即转换。
+// TestStatus_UpsertCondition locks condition write-back semantics: same Status
+// with only a reason change must not refresh LastTransitionTime, a Status change
+// must refresh it, and a new type appends as a transition.
 func TestStatus_UpsertCondition(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC)
@@ -159,8 +163,8 @@ func TestStatus_UpsertCondition(t *testing.T) {
 	}
 }
 
-// TestMetadata_LabelSelectors 锁定标签读侧 API:缺键与值不符都拒绝,空选择器
-// 恒真(等价"不筛选")。
+// TestMetadata_LabelSelectors locks the label read API: missing keys and value
+// mismatches both reject, and an empty selector is always true (no filtering).
 func TestMetadata_LabelSelectors(t *testing.T) {
 	t.Parallel()
 	m := Metadata{Name: "sshd.service", Labels: map[string]string{"app": "sshd", "tier": "system"}}
@@ -184,8 +188,9 @@ func TestMetadata_LabelSelectors(t *testing.T) {
 	}
 }
 
-// TestServiceState_JSONBackwardCompat 断言旧落盘行(无 conditions 键)在新 schema 下
-// 照常回解,state.jsonl 缓存零迁移。
+// TestServiceState_JSONBackwardCompat asserts legacy persisted lines (without
+// a conditions key) still unmarshal under the new schema, so state.jsonl needs
+// zero migration.
 func TestServiceState_JSONBackwardCompat(t *testing.T) {
 	t.Parallel()
 	const legacy = `{"kind":"service","name":"sshd.service","desired_state":"","properties":{"ActiveState":"inactive"}}`
@@ -198,8 +203,8 @@ func TestServiceState_JSONBackwardCompat(t *testing.T) {
 	}
 }
 
-// TestMetadata_BumpGeneration 锁定 BumpGeneration 递增期望版本并返回新值;
-// 零值、正数、大数三种 case 覆盖。
+// TestMetadata_BumpGeneration locks that BumpGeneration increments the desired
+// version and returns the new value; covers zero, positive and large values.
 func TestMetadata_BumpGeneration(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -226,8 +231,9 @@ func TestMetadata_BumpGeneration(t *testing.T) {
 	}
 }
 
-// BumpGeneration 不得触碰 ResourceVersion(后者由 set spec 后的版本调和方递增,
-// BumpGeneration 是 tx apply 阶段的"我期望 v+1"信号)。
+// BumpGeneration must not touch ResourceVersion (incremented by the version
+// reconciler after setting spec; BumpGeneration is the tx apply "I expect v+1"
+// signal).
 func TestMetadata_BumpGeneration_DoesNotTouchResourceVersion(t *testing.T) {
 	t.Parallel()
 	m := &Metadata{Name: "x", Generation: 5, ResourceVersion: "rv-7"}
@@ -237,7 +243,7 @@ func TestMetadata_BumpGeneration_DoesNotTouchResourceVersion(t *testing.T) {
 	}
 }
 
-// SetLabel 在 nil map 上必须惰性初始化,不得 panic。
+// SetLabel must lazily initialize a nil map and never panic.
 func TestMetadata_SetLabel_NilMap(t *testing.T) {
 	t.Parallel()
 	m := &Metadata{Name: "x"} // Labels == nil
@@ -285,14 +291,14 @@ func TestMetadata_HasLabel(t *testing.T) {
 	if m.HasLabel("missing") {
 		t.Fatal("不存在的 key 不得命中")
 	}
-	// nil map 上不得 panic。
+	// Must not panic on a nil map.
 	var nilMap Metadata
 	if nilMap.HasLabel("any") {
 		t.Fatal("nil Labels 必须返回 false")
 	}
 }
 
-// 空值 UID / ResourceVersion 在 JSON 里不出现(omitempty);既有零值形态字节不变。
+// Empty UID / ResourceVersion do not appear in JSON (omitempty); existing zero-value bytes stay unchanged.
 func TestMetadata_UID_ResourceVersion_OmitEmpty(t *testing.T) {
 	t.Parallel()
 	m := Metadata{Name: "x"}
@@ -306,8 +312,8 @@ func TestMetadata_UID_ResourceVersion_OmitEmpty(t *testing.T) {
 	}
 }
 
-// 非空 UID / ResourceVersion 在 JSON 出现且键名 = uid / resource_version,顺序在
-// generation 之后(字段声明序)。
+// Non-empty UID / ResourceVersion appear in JSON as uid / resource_version,
+// after generation (field declaration order).
 func TestMetadata_UID_ResourceVersion_RoundTrip(t *testing.T) {
 	t.Parallel()
 	m := Metadata{
@@ -333,7 +339,7 @@ func TestMetadata_UID_ResourceVersion_RoundTrip(t *testing.T) {
 	}
 }
 
-// FilterByLabels:子集匹配、空选择器恒真、顺序保持、空入参、空出参非 nil。
+// FilterByLabels: subset match, empty selector always true, order preserved, empty input, non-nil empty output.
 func TestFilterByLabels(t *testing.T) {
 	t.Parallel()
 	objs := []Object{
@@ -358,7 +364,7 @@ func TestFilterByLabels(t *testing.T) {
 		}
 	})
 
-	// 空选择器必须返回副本,不得与原切片共享底层数组(Review Focus #2)。
+	// An empty selector must return a copy, never sharing the original backing array.
 	t.Run("空选择器返回副本", func(t *testing.T) {
 		t.Parallel()
 		got := FilterByLabels(objs, nil)
@@ -380,15 +386,17 @@ func TestFilterByLabels(t *testing.T) {
 	})
 }
 
-// TestOwnerReference_RoundTrip 锁定 OwnerReference 字段顺序与 omitempty 语义:
-// api_version / uid / controller / block_owner_deletion 都 omitempty;kind / name 必填且恒出。
+// TestOwnerReference_RoundTrip locks OwnerReference field order and omitempty
+// semantics: api_version / uid / controller / block_owner_deletion are
+// omitempty; kind / name are required and always emitted.
 func TestOwnerReference_RoundTrip(t *testing.T) {
 	t.Parallel()
 	obj := Object{
 		Kind: KindService,
-		// Spec 显式设置为 json.RawMessage("null") 以让 marshal+unmarshal 往返
-		// DeepEqual 成立(nil json.RawMessage 会被 Unmarshal 为 []byte("null"),
-		// 与 nil 不等 —— Go 标准库行为,非本测试可调控)。
+		// Spec is explicitly set to json.RawMessage("null") so the marshal+unmarshal
+		// round trip satisfies DeepEqual (nil json.RawMessage unmarshals to
+		// []byte("null"), which is not DeepEqual to nil — stdlib behavior outside
+		// this test's control).
 		Spec: json.RawMessage("null"),
 		Metadata: Metadata{
 			Name: "child",
@@ -419,10 +427,10 @@ func TestOwnerReference_RoundTrip(t *testing.T) {
 	}
 }
 
-// TestObject_GoldenRoundTrip_FullMetadata 锁全字段(UID / ResourceVersion /
-// OwnerReferences / Finalizers)的字节形态。该 want 字面量同时被
-// daedalus-core/internal/controller/types_test.go 引用(Review Focus #5),
-// 任何一侧漂移另一侧编译失败。
+// TestObject_GoldenRoundTrip_FullMetadata locks the byte shape with all fields
+// (UID / ResourceVersion / OwnerReferences / Finalizers). The same want literal
+// is referenced by daedalus-core/internal/controller/types_test.go, so drift on
+// either side fails compilation on the other.
 func TestObject_GoldenRoundTrip_FullMetadata(t *testing.T) {
 	t.Parallel()
 	obj := Object{
@@ -469,8 +477,9 @@ func TestObject_GoldenRoundTrip_FullMetadata(t *testing.T) {
 	}
 }
 
-// TestUpsertCondition_SameStatusDoesNotRefreshTime 钉死"同状态写回不刷转换时刻"
-// 行为,防止 controller P4 落地时被静默刷新(Review Focus #3)。
+// TestUpsertCondition_SameStatusDoesNotRefreshTime pins that writing back the
+// same status does not refresh the transition time, ensuring controller code
+// cannot silently refresh it later.
 func TestUpsertCondition_SameStatusDoesNotRefreshTime(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
@@ -489,8 +498,9 @@ func TestUpsertCondition_SameStatusDoesNotRefreshTime(t *testing.T) {
 	}
 }
 
-// TestFinalizer_AddRemoveHas 锁定 finalizer 增删查语义:首次新增返回 true,重复返回
-// false;Remove 已存在返回 true,不在返回 false;Has 仅查存在。
+// TestFinalizer_AddRemoveHas locks finalizer add/remove/contains semantics:
+// first add returns true, duplicate returns false; remove returns true if
+// present and false if absent; Has only checks presence.
 func TestFinalizer_AddRemoveHas(t *testing.T) {
 	t.Parallel()
 	m := &Metadata{Name: "x"}

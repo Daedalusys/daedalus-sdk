@@ -1,5 +1,6 @@
-// pack.go 的往返测试:构造最小插件目录 → 打包 → 校验,并锁定打包器的
-// 前置拒绝(缺文件/缺可执行位/符号链接/非法 manifest)。
+// Round-trip tests for pack.go: build a minimal plugin directory -> pack ->
+// verify, and lock the packager's upfront rejections (missing files, missing
+// exec bit, symlinks, invalid manifest).
 package plugin
 
 import (
@@ -10,13 +11,14 @@ import (
 	"testing"
 )
 
-// writeMinimalPlugin 在 t.TempDir() 下搭出最小合法 native 插件目录:
+// writeMinimalPlugin builds a minimal valid native plugin directory under
+// t.TempDir():
 //
 //	<root>/daedalus.plugin.json
-//	<root>/bin/main        (0755, 可执行)
-//	<root>/share/notes.txt (0644, 资源)
+//	<root>/bin/main        (0755, executable)
+//	<root>/share/notes.txt (0644, resource)
 //
-// manifestJSON 为 "" 时使用字段齐全的合法清单。
+// When manifestJSON is "", it uses a complete valid manifest.
 func writeMinimalPlugin(t *testing.T, manifestJSON string) string {
 	t.Helper()
 	root := t.TempDir()
@@ -53,8 +55,8 @@ func marshalManifestJSON(t *testing.T, m *Manifest) string {
 	return string(data)
 }
 
-// TestPackVerifyRoundTrip 是核心验收:打包产物必须通过校验,
-// 且 checksums 覆盖全部条目(含 manifest 自身)。
+// TestPackVerifyRoundTrip is the core acceptance test: the packed artifact must
+// verify, and checksums must cover every entry (including the manifest itself).
 func TestPackVerifyRoundTrip(t *testing.T) {
 	src := writeMinimalPlugin(t, "")
 	zipPath := filepath.Join(t.TempDir(), "out.zip")
@@ -63,7 +65,7 @@ func TestPackVerifyRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Pack 失败: %v", err)
 	}
-	// 期望 checksum 条目:bin/main + share/notes.txt + manifest 自身。
+	// Expected checksum entries: bin/main + share/notes.txt + the manifest itself.
 	if len(m.Checksums) != 3 {
 		t.Fatalf("checksums 条目数 = %d, want 3 (%v)", len(m.Checksums), m.Checksums)
 	}
@@ -81,7 +83,7 @@ func TestPackVerifyRoundTrip(t *testing.T) {
 	if got.ID != "daedalus.copilot" || got.Executable != "bin/main" {
 		t.Errorf("校验返回的 manifest 漂移: %+v", got)
 	}
-	// 解压产物内容、权限必须与源一致。
+	// Extracted content and permissions must match the source.
 	data, err := os.ReadFile(filepath.Join(dest, "bin", "main"))
 	if err != nil || string(data) != "#!/bin/sh\necho hi\n" {
 		t.Errorf("解压 bin/main 内容不符: %q, %v", data, err)
@@ -92,10 +94,11 @@ func TestPackVerifyRoundTrip(t *testing.T) {
 	}
 }
 
-// TestWriteZip_DetectsMidPackMutation 锁定 TOCTOU 防线:manifest 里的
-// checksums 来自打包前一遍读盘;若写 zip 时磁盘内容已变(摘要对不上),
-// writeZip 必须 fail-closed 报错,绝不产出"manifest 承诺 A、zip 装着 B"
-// 的不一致包。此处用错摘要直接模拟两遍读之间的改动。
+// TestWriteZip_DetectsMidPackMutation locks the TOCTOU defense: manifest
+// checksums come from an earlier disk pass; if disk contents change while
+// writing the zip (digest mismatch), writeZip must fail closed and never emit
+// an inconsistent package where the manifest promises A while the zip carries
+// B. A stale digest simulates the change between the two reads.
 func TestWriteZip_DetectsMidPackMutation(t *testing.T) {
 	src := writeMinimalPlugin(t, "")
 	m := validManifest()
@@ -116,7 +119,7 @@ func TestWriteZip_DetectsMidPackMutation(t *testing.T) {
 	}
 }
 
-// TestPackDeterministic 证明同输入两次打包产出逐字节相同的 zip(固定时间戳)。
+// TestPackDeterministic proves packing the same input twice yields byte-identical zips (fixed timestamp).
 func TestPackDeterministic(t *testing.T) {
 	src := writeMinimalPlugin(t, "")
 	zipA := filepath.Join(t.TempDir(), "a.zip")
@@ -142,11 +145,11 @@ func mustRead(t *testing.T, path string) []byte {
 	return data
 }
 
-// TestPack_Rejections 锁定打包器的输入侧拒绝规则。
+// TestPack_Rejections locks the packager's input-side rejection rules.
 func TestPack_Rejections(t *testing.T) {
 	tests := []struct {
 		name    string
-		setup   func(t *testing.T) string // 返回插件根目录
+		setup   func(t *testing.T) string // returns the plugin root directory
 		wantErr string
 	}{
 		{

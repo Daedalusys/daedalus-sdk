@@ -1,12 +1,13 @@
 package objectmodel
 
-// 本文件是 Plan 的线上契约金样与跨仓词表交叉核对:
-//   - TestPlan_JSONShape_Full 把 Plan 的全部 JSON 键名/键序/取值逐字节冻结;
-//   - 两个 *_Vocabulary_MatchesProtoEnum 测试证明本仓的字符串词表与
-//     proto/agent/v1 的枚举同源(枚举名去掉前缀转小写即本仓 token)。
+// Plan wire-contract golden and cross-repo vocabulary cross-check:
+//   - TestPlan_JSONShape_Full freezes every Plan JSON key name/order/value byte by byte;
+//   - the two *_Vocabulary_MatchesProtoEnum tests prove this repo's string
+//     vocabularies share a source with proto/agent/v1 enums (enum names minus
+//     the prefix in lowercase are this repo's tokens).
 //
-// protobuf 依赖只出现在本 _test.go:objectmodel 的生产代码零 proto 依赖,
-// 只 import stdlib。
+// The protobuf dependency appears only in this _test.go: objectmodel production
+// code has zero proto dependency and imports only stdlib.
 
 import (
 	"encoding/json"
@@ -19,12 +20,13 @@ import (
 	agentv1 "github.com/Daedalusys/daedalus-sdk/proto/agent/v1"
 )
 
-// planGoldenJSON 是 Plan 的线上契约冻结串:键名 snake_case、键序 = 字段
-// 声明序。intents[].kind 与 machines[].kind 同名不同域——前者是资源类别
-// (service/package),后者是节点形态(agent/atomic),两处取值不重叠。
+// planGoldenJSON is the frozen Plan wire contract: snake_case keys in field
+// declaration order. intents[].kind and machines[].kind share a name but not
+// a domain — the former is a resource category (service/package), the latter a
+// node shape (agent/atomic); their values do not overlap.
 const planGoldenJSON = `{"id":"0123456789abcdef","intents":[{"kind":"service","target":"nginx","spec":{"desired_state":"active"},"expected_diff":"reload nginx","risk_class":"low"},{"kind":"package","target":"kernel-core","spec":{"version":"6.11"},"expected_diff":"+ kernel-core","risk_class":"high"}],"machines":[{"machine_id":"ubuntu-24.04-a","kind":"agent","support_level":"supported"},{"machine_id":"ubuntu-24.04-b","kind":"agent","support_level":"supported"},{"machine_id":"debian-12-a","kind":"agent","support_level":"experimental"}],"batching":{"strategy":"count","size":2},"blast_radius":{"count":3,"kind_breakdown":{"package":1,"service":1},"max_downtime_ns":30000000000,"max_risk":"high"},"status":"dirty"}`
 
-// goldenPlan 是金样的源 Plan:形状完整、自洽(爆炸半径与机器集、意图集对得上)。
+// goldenPlan is the source Plan for the golden: complete and self-consistent (blast radius matches machines and intents).
 func goldenPlan() Plan {
 	return Plan{
 		ID: "0123456789abcdef",
@@ -60,9 +62,10 @@ func goldenPlan() Plan {
 	}
 }
 
-// TestPlan_JSONShape_Full 逐字节冻结 Plan 的 JSON 形态。控制面与 agent
-// 双侧按字面键解析,一次"顺手改名"(risk_class→riskClass)即静默破坏线上协议,
-// 故此处不做结构断言而做整串比对。
+// TestPlan_JSONShape_Full freezes Plan JSON shape byte by byte. Both control
+// plane and agent parse keys literally, so a casual rename
+// (risk_class -> riskClass) would silently break the wire protocol; hence a
+// whole-string comparison instead of structural assertions.
 func TestPlan_JSONShape_Full(t *testing.T) {
 	b, err := json.Marshal(goldenPlan())
 	if err != nil {
@@ -73,10 +76,11 @@ func TestPlan_JSONShape_Full(t *testing.T) {
 	}
 }
 
-// TestPlan_JSONShape_Full_BlastRadiusMatchesIntents 钉住金样自洽:
-// blast_radius 的两个数值字段是派生值——count = len(machines),
-// kind_breakdown = 按 intent 资源 kind 的计数。金样是跨仓对账锚点,
-// 自带的数必须算得出来,否则对账会先在锚点本身崩。
+// TestPlan_JSONShape_Full_BlastRadiusMatchesIntents pins golden
+// self-consistency: the two numeric blast_radius fields are derived —
+// count = len(machines), kind_breakdown = counts by intent resource kind. The
+// golden is a cross-repo reconciliation anchor, so its own numbers must add up
+// or reconciliation breaks at the anchor itself.
 func TestPlan_JSONShape_Full_BlastRadiusMatchesIntents(t *testing.T) {
 	var plan Plan
 	if err := json.Unmarshal([]byte(planGoldenJSON), &plan); err != nil {
@@ -97,8 +101,9 @@ func TestPlan_JSONShape_Full_BlastRadiusMatchesIntents(t *testing.T) {
 	}
 }
 
-// protoEnumTokens 把 proto 枚举的取值名逐个去掉前缀并转小写,排序后返回。
-// 本仓的字符串词表必须是它的子集(去掉 unspecified),否则两侧不同源。
+// protoEnumTokens strips the prefix from each proto enum value name, lowercases
+// it, sorts and returns them. This repo's string vocabulary must be a subset of
+// it (minus unspecified), otherwise the two sides diverge.
 func protoEnumTokens(prefix string, names map[int32]string) []string {
 	out := make([]string, 0, len(names))
 	for _, name := range names {
@@ -108,10 +113,11 @@ func protoEnumTokens(prefix string, names map[int32]string) []string {
 	return out
 }
 
-// TestRiskClass_Vocabulary_MatchesProtoEnum 钉住本仓字符串词表与
-// proto/agent/v1 的枚举同源:枚举 String() 去掉 RISK_CLASS_ 前缀并
-// 转小写后,必须恰好是 {"low","high","unspecified"}。
-// 依赖只出现在 _test.go——objectmodel 的生产代码不 import protobuf。
+// TestRiskClass_Vocabulary_MatchesProtoEnum pins that this repo's string
+// vocabulary shares a source with proto/agent/v1: enum names with the
+// RISK_CLASS_ prefix removed and lowercased must be exactly
+// {"low","high","unspecified"}. The dependency appears only in _test.go —
+// objectmodel production code does not import protobuf.
 func TestRiskClass_Vocabulary_MatchesProtoEnum(t *testing.T) {
 	derived := protoEnumTokens("RISK_CLASS_", agentv1.RiskClass_name)
 	want := []string{"high", "low", "unspecified"}
@@ -119,7 +125,7 @@ func TestRiskClass_Vocabulary_MatchesProtoEnum(t *testing.T) {
 		t.Fatalf("proto RiskClass 词表漂移: got %v, want %v", derived, want)
 	}
 
-	// 本仓词表 = proto 词表去掉 unspecified(空值即"未指定",线上无此 token)。
+	// This repo's vocabulary = proto vocabulary minus unspecified (empty means unspecified; no such wire token).
 	local := []string{string(RiskClassLow), string(RiskClassHigh)}
 	slices.Sort(local)
 	fromProto := slices.DeleteFunc(slices.Clone(derived), func(s string) bool {
@@ -130,11 +136,12 @@ func TestRiskClass_Vocabulary_MatchesProtoEnum(t *testing.T) {
 	}
 }
 
-// TestApplyIntentResult_Vocabulary_MatchesProtoEnum 钉住控制面分桶用的
-// 五词(success / refused_snapshot_capability_none / refused_policy /
-// transient_failure / persistent_failure)与 proto/agent/v1 的
-// APPLY_INTENT_RESULT_* 枚举同源。spec §4.3 的三桶 = success / transient /
-// persistent,另两枚是拒因(reason 而非桶)。
+// TestApplyIntentResult_Vocabulary_MatchesProtoEnum pins that the five tokens
+// used for control-plane bucketing (success /
+// refused_snapshot_capability_none / refused_policy / transient_failure /
+// persistent_failure) share a source with proto/agent/v1 APPLY_INTENT_RESULT_*
+// enums. Three are buckets (success / transient / persistent); the other two
+// are refusal reasons, not buckets.
 func TestApplyIntentResult_Vocabulary_MatchesProtoEnum(t *testing.T) {
 	derived := protoEnumTokens("APPLY_INTENT_RESULT_", agentv1.ApplyIntentResult_name)
 
@@ -150,7 +157,7 @@ func TestApplyIntentResult_Vocabulary_MatchesProtoEnum(t *testing.T) {
 		t.Fatalf("proto ApplyIntentResult 词表漂移: got %v, want %v", derived, wantAll)
 	}
 
-	// 控制面分桶要用的五词:去掉 unspecified 后的全集。
+	// The five tokens used for control-plane bucketing: the full set minus unspecified.
 	bucket := slices.DeleteFunc(slices.Clone(derived), func(s string) bool {
 		return s == "unspecified"
 	})

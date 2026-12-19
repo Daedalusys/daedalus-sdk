@@ -8,8 +8,9 @@ import (
 	"time"
 )
 
-// TestPlan_IsNotAResourceKind 钉住架构裁决:Plan 是下发动作,不是被管理资源。
-// 任何把 "plan" 塞进 kindRegistry 的改动都会在这里变绿——那是回归。
+// TestPlan_IsNotAResourceKind pins the architecture decision: Plan is a
+// dispatched action, not a managed resource. Any change inserting "plan" into
+// kindRegistry must fail here — that would be a regression.
 func TestPlan_IsNotAResourceKind(t *testing.T) {
 	if len(AllKinds()) != 8 {
 		t.Fatalf("AllKinds 数量 = %d, want 8(Plan 不得进封闭枚举)", len(AllKinds()))
@@ -21,8 +22,9 @@ func TestPlan_IsNotAResourceKind(t *testing.T) {
 		t.Fatal(`validKind("plan") = true——"plan" 不得进 kindRegistry`)
 	}
 
-	// 端到端:除 intents[0].kind 外全字段合法的 Plan,必须且仅因该字段被拒。
-	// (裸 Plan 会在 id/batching/max_risk 上先报错,证明不了 kind 这一条。)
+	// End to end: a Plan valid in every field except intents[0].kind must be
+	// rejected for that field alone (a bare Plan would already fail on
+	// id/batching/max_risk and not prove the kind rule).
 	p := validPlan()
 	p.Intents[0].Kind = Kind("plan")
 	err := p.Validate()
@@ -34,8 +36,8 @@ func TestPlan_IsNotAResourceKind(t *testing.T) {
 	}
 }
 
-// TestPlan_Validate_NilReceiver 钉住 nil 走 fail-closed 而非 panic:
-// 校验器是被喂畸形输入的那一层,自己不能先崩。
+// TestPlan_Validate_NilReceiver pins that nil fails closed instead of panicking:
+// the validator is the layer fed malformed input and must not crash first.
 func TestPlan_Validate_NilReceiver(t *testing.T) {
 	var p *Plan
 	if err := p.Validate(); err == nil {
@@ -43,14 +45,15 @@ func TestPlan_Validate_NilReceiver(t *testing.T) {
 	}
 }
 
-// TestPlan_Validate_Rejects_AddressingKeys 钉住寻址键的必填与唯一性:
-// machine_id 是控制面查节点注册表的唯一键,也是 intent_id 的组成部分,
-// 空值或重复会让两次下发撞同一个审计键;intent 缺 target 则无施力对象。
+// TestPlan_Validate_Rejects_AddressingKeys pins addressing-key requirement and
+// uniqueness: machine_id is the control plane's unique node-registry key and
+// part of intent_id, so empty or duplicate values collide on audit keys; an
+// intent without target has nothing to act on.
 func TestPlan_Validate_Rejects_AddressingKeys(t *testing.T) {
 	cases := []struct {
 		name    string
 		mutate  func(*Plan)
-		wantSub string // 错误消息必须点名的字段
+		wantSub string // field the error must name
 	}{
 		{"空 target", func(p *Plan) { p.Intents[0].Target = "" }, `intents[0].target`},
 		{"空 machine_id", func(p *Plan) { p.Machines[0].MachineID = "" }, `machines[].machine_id`},
@@ -71,10 +74,10 @@ func TestPlan_Validate_Rejects_AddressingKeys(t *testing.T) {
 	}
 }
 
-// TestPlan_Validate_Rejects_IntentSpecNotJSON 钉住 Intent.Spec 的 JSON 合法性:
-// 消费方(daedalus-core 计划 C 的 Dispatch)按契约把 Spec 原样塞进
-// ApplyIntentRequest.spec_json,不再二次序列化——所以非法 JSON 必须在
-// Plan.Validate 处挡下(镜像 Object.Validate 对 spec 的处理,空值放过)。
+// TestPlan_Validate_Rejects_IntentSpecNotJSON pins Intent.Spec JSON validity:
+// the consumer (Dispatch) passes Spec verbatim into ApplyIntentRequest.spec_json
+// by contract without re-serializing — so invalid JSON must be stopped at
+// Plan.Validate (mirroring Object.Validate's spec rule, which allows empty).
 func TestPlan_Validate_Rejects_IntentSpecNotJSON(t *testing.T) {
 	p := Plan{
 		ID:          "0123456789abcdef",
@@ -92,8 +95,8 @@ func TestPlan_Validate_Rejects_IntentSpecNotJSON(t *testing.T) {
 	}
 }
 
-// TestPlan_MaxRisk_DerivedFromIntents 钉住 MaxRisk 的聚合语义:
-// Plan.max_risk 是 intents 实际风险的派生值,不是可独立填写的声明。
+// TestPlan_MaxRisk_DerivedFromIntents pins MaxRisk aggregation semantics:
+// Plan.max_risk is derived from actual intent risks, not an independent declaration.
 func TestPlan_MaxRisk_DerivedFromIntents(t *testing.T) {
 	p := Plan{Intents: []Intent{
 		{Kind: KindService, Target: "nginx", RiskClass: RiskClassLow},
@@ -104,15 +107,16 @@ func TestPlan_MaxRisk_DerivedFromIntents(t *testing.T) {
 	}
 }
 
-// TestPlan_Validate_Rejects 覆盖 Plan 的等式类拒绝分支:
-// blast_radius.max_risk / blast_radius.count 与 intents/machines 的实际值脱钩
-// 会让调度器按错误的风险半径行事,必须红;另有批处理尺寸、负停机时间、
-// 支持等级、节点形态与空 intents 的形态拒绝。
+// TestPlan_Validate_Rejects covers equation-style rejection branches:
+// decoupling blast_radius.max_risk / blast_radius.count from actual
+// intents/machines makes the scheduler act on a wrong blast radius and must
+// fail; also covers batch size, negative downtime, support level, node shape
+// and empty intents.
 func TestPlan_Validate_Rejects(t *testing.T) {
 	cases := []struct {
 		name    string
 		plan    Plan
-		wantSub string // 错误消息必须点名的字段
+		wantSub string // field the error must name
 	}{
 		{"max_risk 低于 intents 实际最大", lowRadiusPlan(), `blast_radius.max_risk`},
 		{"count 与 machines 不符", mismatchedCountPlan(), `blast_radius.count`},
@@ -136,7 +140,7 @@ func TestPlan_Validate_Rejects(t *testing.T) {
 	}
 }
 
-// validPlan 是拒绝用例的基例:一个形状完整、自洽、可过校验的 Plan。
+// validPlan is the base case for rejection tests: a complete, self-consistent Plan that passes validation.
 func validPlan() Plan {
 	return Plan{
 		ID: "0123456789abcdef",
@@ -154,51 +158,53 @@ func validPlan() Plan {
 	}
 }
 
-// lowRadiusPlan 把声明风险压到 low,而 intents 里有一枚 high —— 等式必须拒绝。
+// lowRadiusPlan lowers declared risk to low while intents include a high risk — the equation must reject it.
 func lowRadiusPlan() Plan {
 	p := validPlan()
 	p.BlastRadius.MaxRisk = RiskClassLow
 	return p
 }
 
-// mismatchedCountPlan 让爆炸半径计数少于实际机器数。
+// mismatchedCountPlan makes blast-radius count smaller than the actual machine count.
 func mismatchedCountPlan() Plan {
 	p := validPlan()
 	p.BlastRadius.Count = 2
 	return p
 }
 
-// zeroSizePlan 破坏 strategy=count 对 Size>0 的约束。
+// zeroSizePlan violates strategy=count's Size>0 constraint.
 func zeroSizePlan() Plan {
 	p := validPlan()
 	p.Batching.Size = 0
 	return p
 }
 
-// negativeDowntimePlan 给出负停机时间。
+// negativeDowntimePlan supplies negative downtime.
 func negativeDowntimePlan() Plan {
 	p := validPlan()
 	p.BlastRadius.MaxDowntime = -1
 	return p
 }
 
-// badSupportLevelPlan 把首台机器的支持等级写成词表外的值。
+// badSupportLevelPlan sets the first machine's support level outside the vocabulary.
 func badSupportLevelPlan() Plan {
 	p := validPlan()
 	p.Machines[0].SupportLevel = "beta"
 	return p
 }
 
-// badMachineKindPlan 把首台机器的节点形态换成入参(资源 Kind 值或空串都非法)。
+// badMachineKindPlan sets the first machine's node shape to kind (resource Kind values or empty string are invalid).
 func badMachineKindPlan(kind MachineKind) Plan {
 	p := validPlan()
 	p.Machines[0].Kind = kind
 	return p
 }
 
-// TestPlan_Status_Vocabulary 钉住 Plan 状态的封闭词表:三态 + 空值。
-// 空值必须放过——调度器用"尚未收尾"表达进行中的 Plan,把空值判非法会让
-// 运行中的 Plan 无法表达自身状态;表外词必须拒(VISION 展示面只有三态)。
+// TestPlan_Status_Vocabulary pins the closed Plan status vocabulary: three
+// states plus empty. Empty must be allowed — the scheduler uses "not yet
+// finalized" for in-flight Plans, and rejecting empty would leave running Plans
+// unable to express their state; out-of-vocabulary values must be rejected
+// (the VISION surface shows only the three states).
 func TestPlan_Status_Vocabulary(t *testing.T) {
 	for _, s := range []PlanStatus{"", PlanStatusPaused, PlanStatusDirty, PlanStatusComplete} {
 		p := validPlan()

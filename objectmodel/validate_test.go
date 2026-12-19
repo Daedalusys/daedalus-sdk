@@ -1,5 +1,5 @@
-// 校验层测试:Metadata.Validate + Object.Validate 的接受 / 拒绝 / 聚合语义,
-// 与 envelope_test 同仓 objectmodel 包内。
+// Validation tests: accept/reject/aggregate semantics of Metadata.Validate and
+// Object.Validate, in package objectmodel alongside envelope_test.
 package objectmodel
 
 import (
@@ -8,11 +8,11 @@ import (
 	"testing"
 )
 
-// TestMetadata_Validate 锁定接受路径 + reject 各分支;聚合错误必须点名字段。
+// TestMetadata_Validate locks acceptance paths and each rejection branch; aggregated errors must name fields.
 func TestMetadata_Validate(t *testing.T) {
 	t.Parallel()
 
-	// 接受路径
+	// Acceptance paths
 	t.Run("接受", func(t *testing.T) {
 		t.Parallel()
 		cases := []Metadata{
@@ -28,7 +28,7 @@ func TestMetadata_Validate(t *testing.T) {
 		}
 	})
 
-	// 拒绝路径,逐字段。
+	// Rejection paths, field by field.
 	t.Run("拒绝", func(t *testing.T) {
 		t.Parallel()
 		cases := []struct {
@@ -69,7 +69,7 @@ func TestMetadata_Validate(t *testing.T) {
 		}
 	})
 
-	// 聚合:多个缺陷一次性返回。
+	// Aggregation: multiple defects returned at once.
 	t.Run("聚合", func(t *testing.T) {
 		t.Parallel()
 		m := Metadata{UID: "\x00", Finalizers: []Finalizer{"", "a\x00"}}
@@ -86,7 +86,7 @@ func TestMetadata_Validate(t *testing.T) {
 	})
 }
 
-// TestObject_Validate 锁定 Object 三段式 (Kind → Metadata → Spec) 复合语义。
+// TestObject_Validate locks the composite Object three-stage (Kind -> Metadata -> Spec) semantics.
 func TestObject_Validate(t *testing.T) {
 	t.Parallel()
 

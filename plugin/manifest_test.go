@@ -1,5 +1,5 @@
-// manifest.go 的表驱动测试:逐条锁定校验规则。
-// 每个拒绝用例同时断言错误消息包含字段名与原因关键词。
+// Table-driven tests for manifest.go: lock each validation rule.
+// Each rejection case also asserts the error contains the field name and reason keyword.
 package plugin
 
 import (
@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// validManifest 返回一份字段完整的合法清单,测试用例在其上做单点变异。
+// validManifest returns a complete valid manifest; test cases mutate one field on top of it.
 func validManifest() *Manifest {
 	return &Manifest{
 		ID:         "daedalus.copilot",
@@ -29,7 +29,7 @@ func validManifest() *Manifest {
 	}
 }
 
-// TestValidate_AcceptsLegalManifests 证明合法样本(含可选字段省略)全部通过。
+// TestValidate_AcceptsLegalManifests proves all valid samples (including omitted optional fields) pass.
 func TestValidate_AcceptsLegalManifests(t *testing.T) {
 	tests := []struct {
 		name string
@@ -58,12 +58,12 @@ func TestValidate_AcceptsLegalManifests(t *testing.T) {
 	}
 }
 
-// TestValidate_Rejections 逐条锁定拒绝规则:字段名 + 原因都必须出现在错误消息里。
+// TestValidate_Rejections locks rejection rules one by one: both field name and reason must appear in the error.
 func TestValidate_Rejections(t *testing.T) {
 	tests := []struct {
 		name      string
 		mut       func(*Manifest)
-		wantInMsg string // 错误消息必须包含的子串
+		wantInMsg string // substring the error must contain
 	}{
 		{"缺 id", func(m *Manifest) { m.ID = "" }, "id"},
 		{"id 大写", func(m *Manifest) { m.ID = "Daedalus.Copilot" }, "id"},
@@ -117,8 +117,9 @@ func TestValidate_Rejections(t *testing.T) {
 	}
 }
 
-// TestParseManifest 锁定 JSON 边界:语法错误、未知字段、尾随内容都必须拒绝;
-// prompt injection 面:name/tools 只是数据,解析与校验绝不执行。
+// TestParseManifest locks JSON boundaries: syntax errors, unknown fields and
+// trailing content must all be rejected; prompt-injection surface: name/tools
+// are data only and are never executed during parsing or validation.
 func TestParseManifest(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -151,7 +152,7 @@ func TestParseManifest(t *testing.T) {
 			if m == nil {
 				t.Fatal("返回 nil manifest")
 			}
-			// 注入用例:恶意字符串原样保留,绝不影响结构字段。
+			// Injection case: the malicious string is preserved verbatim and never affects structural fields.
 			if strings.Contains(tc.json, "rm -rf") && m.Name != "$(rm -rf /); `id`" {
 				t.Errorf("name 字段被篡改: %q", m.Name)
 			}
@@ -159,7 +160,7 @@ func TestParseManifest(t *testing.T) {
 	}
 }
 
-// TestValidateRelativePath 锁定共用路径校验器的边界组合。
+// TestValidateRelativePath locks boundary combinations for the shared path validator.
 func TestValidateRelativePath(t *testing.T) {
 	rejects := []string{"", "/abs", "a/../../b", "..", "../x", "x/..", "a\x00b", `a\b`, "dir/", "/"}
 	for _, p := range rejects {
@@ -175,7 +176,7 @@ func TestValidateRelativePath(t *testing.T) {
 	}
 }
 
-// TestManifestAPIVersion 锁定 api_version 字段:必填 + 语义化版本格式。
+// TestManifestAPIVersion locks the api_version field: required + semver format.
 func TestManifestAPIVersion(t *testing.T) {
 	accepts := []string{"0.1.0", "1.2.3", "v2.0.0", "1.2.3-rc.1", "10.20.30+build.7"}
 	for _, v := range accepts {
@@ -200,7 +201,7 @@ func TestManifestAPIVersion(t *testing.T) {
 	}
 }
 
-// TestManifestLicense 锁定 license 字段:必填 + SPDX 标识格式。
+// TestManifestLicense locks the license field: required + SPDX identifier format.
 func TestManifestLicense(t *testing.T) {
 	accepts := []string{"MIT", "GPL-3.0-or-later", "BSD-2-Clause", "0BSD"}
 	for _, v := range accepts {
@@ -226,7 +227,7 @@ func TestManifestLicense(t *testing.T) {
 	}
 }
 
-// TestManifestMaintainer 锁定 maintainer 字段:必填 + 邮箱格式。
+// TestManifestMaintainer locks the maintainer field: required + email format.
 func TestManifestMaintainer(t *testing.T) {
 	accepts := []string{"team@daedalusys.io", "a.b+c@example.co.jp", "dev@localhost.io"}
 	for _, v := range accepts {
@@ -252,11 +253,11 @@ func TestManifestMaintainer(t *testing.T) {
 	}
 }
 
-// TestManifestRuntimeStruct 锁定 Runtime 结构化形态:
-//   - 老 manifest("runtime": "deno" 字符串)经 UnmarshalJSON 仍能反序列化为
-//     Runtime{Name: "deno"}(老形态清单必须仍可被校验器读取);
-//   - 新形态对象 {"name": "deno", "version": "2.1.4"} 照常解析;
-//   - String() 输出与 Runtime 值常量可直接比较。
+// TestManifestRuntimeStruct locks the structured Runtime shape:
+//   - legacy manifests ("runtime": "deno" string) still unmarshal through
+//     UnmarshalJSON into Runtime{Name: "deno"} (the verifier must still read them);
+//   - the new object form {"name": "deno", "version": "2.1.4"} parses as usual;
+//   - String() output and Runtime value constants can be compared directly.
 func TestManifestRuntimeStruct(t *testing.T) {
 	t.Run("老形态字符串", func(t *testing.T) {
 		m, err := ParseManifest([]byte(`{"id":"a.b","name":"N","version":"1.0.0","type":"capability","runtime":"deno","executable":"bin/x","api_version":"0.1.0","license":"MIT","maintainer":"dev@example.io"}`))

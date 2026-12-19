@@ -1,18 +1,22 @@
-// Package objectmodel 定义 AIOS 对象模型的类型化资源模式。
+// Package objectmodel defines the typed resource schema of the AIOS object model.
 //
-// Agent 对 OS 的每次变更都作用于一个"资源"(Resource)——由
-// kind + name + desired_state 三元组描述,而不是散落的裸命令。资源经
-// daedalus.plugin.json 的 `resources` 数组声明,按 kind 路由到对应能力
-// 服务器;每个 kind 是否放行由 policy.toml `[objectmodel].enabled_kinds`
-// 网关强制。本包拥有声明类型 Resource(manifest 声明)与 ServiceState
-// (service.query / service.list / 状态载荷共用的查询结果),以及 envelope.go
-// 的 spec/status 信封 Object —— 两类载荷都投影进同一信封,是对象模型的
-// 唯一形状来源。
+// Every agent change to the OS acts on a "resource" (Resource) described by the
+// tuple kind + name + desired_state, rather than ad-hoc bare commands.
+// Resources are declared in the daedalus.plugin.json `resources` array and
+// routed by kind to the corresponding capability server; whether each kind is
+// allowed is enforced by the policy.toml `[objectmodel].enabled_kinds` gate.
+// This package owns the declaration type Resource (manifest declaration) and
+// ServiceState (shared query result for service.query / service.list / status
+// payloads), plus the spec/status envelope Object in envelope.go — both kinds
+// of payload project into the same envelope, the single shape source for the
+// object model.
 //
-// 校验与 internal/policy 同风格:Validate 聚合全部缺陷后一次性报错
-// (fail-closed,配置事故不得静默放宽);本包只做形态校验,不感知
-// enabled_kinds 网关——"验证器接受保留 kind、策略层拒绝未启用 kind"
-// 是刻意的双层设计,与 shellpolicy/policy 的 fail-closed 分层一致。
+// Validation follows the same style as internal/policy: Validate aggregates all
+// defects and reports them at once (fail-closed; config accidents must not
+// silently relax). This package does only shape validation and is unaware of
+// the enabled_kinds gate — accepting reserved kinds in the validator while the
+// policy layer rejects disabled kinds is a deliberate two-layer design,
+// consistent with shellpolicy/policy fail-closed layering.
 package objectmodel
 
 import (
@@ -21,39 +25,42 @@ import (
 	"strings"
 )
 
-// Kind 是资源类别的封闭枚举(线协议 token,小写,与 manifest JSON
-// 及 policy.toml enabled_kinds 的取值逐字一致)。
+// Kind is the closed resource-category enum (lowercase wire tokens matching
+// manifest JSON and policy.toml enabled_kinds verbatim).
 type Kind string
 
-// 八类资源常量。v1 仅 KindService 有 provider;其余为保留枚举位,校验器接受
-// 只是类型层开放,实际放行由 enabled_kinds 策略网关 fail-closed 决定。
+// Eight resource constants. Only KindService has a provider; the rest are
+// reserved enum slots. Validator acceptance only opens the type layer; actual
+// allowance is decided fail-closed by the enabled_kinds policy gate.
 const (
-	KindService     Kind = "service" // systemd 单元(v1 唯一有 provider 的类别: daedalus.service / daedalus-tx)
+	KindService     Kind = "service" // systemd unit (the only category with a provider here: daedalus.service / daedalus-tx)
 	KindPackage     Kind = "package"
 	KindContainer   Kind = "container"
 	KindCapability  Kind = "capability"
 	KindTask        Kind = "task"
 	KindTransaction Kind = "transaction"
 	KindPolicy      Kind = "policy"
-	// KindFile 是被改文件本体,配合 agent 的单文件快照;与 package/service 不同,
-	// 它的回滚点是文件级 copy,不是宿主状态。
+	// KindFile is the modified file itself, paired with the agent's per-file
+	// snapshot; unlike package/service, its rollback point is a file-level copy,
+	// not host state.
 	KindFile Kind = "file"
 )
 
-// kindRegistry 是 Kind 常量的唯一注册表(AllKinds 与校验共用,新增常量
-// 必须同步登记,否则跨包三点漂移测试拒绝)。
+// kindRegistry is the single registry of Kind constants (shared by AllKinds
+// and validation; a new constant must be registered here or the cross-package
+// drift test fails).
 var kindRegistry = []Kind{
 	KindService, KindPackage, KindContainer, KindCapability,
 	KindTask, KindTransaction, KindPolicy, KindFile,
 }
 
-// AllKinds 返回全部已定义 Kind 常量的副本(顺序稳定;改动返回值不影响内部注册表)。
+// AllKinds returns a copy of all defined Kind constants (stable order; mutating the result does not affect the internal registry).
 func AllKinds() []Kind {
 	return slices.Clone(kindRegistry)
 }
 
-// validKind 报告 k 是否命中注册表。O(8) 线性扫描:常量集极小,
-// 不值得引入 map 的初始化与共享状态成本。
+// validKind reports whether k is in the registry. Linear scan over 8 entries:
+// the constant set is tiny, not worth a map's initialization and shared state.
 func validKind(k Kind) bool {
 	for _, v := range kindRegistry {
 		if k == v {
@@ -63,62 +70,72 @@ func validKind(k Kind) bool {
 	return false
 }
 
-// HasRollbackPoint 报告该 kind 有没有**与宿主无关**的内建回滚点。
-// 目前只有 file 有:agent 用单文件 copy 快照还原,任何 ext4/xfs 宿主都成立。
-// package / service 改的是宿主状态,没有内建还原手段,它们的回滚点取决于
-// 节点自带的快照机制 —— 那是节点维度的事,不由本表回答。
+// HasRollbackPoint reports whether the kind has a host-independent built-in
+// rollback point. Only file has one: the agent restores from a single-file copy
+// snapshot, which works on any ext4/xfs host. package / service change host
+// state and have no built-in restore; their rollback point depends on the
+// node's snapshot mechanism, a node-level concern this table does not answer.
 func HasRollbackPoint(k Kind) bool {
 	return k == KindFile
 }
 
-// HasRollbackHandle 报告该 kind 的变更能否由执行器在 apply **之后**产出回滚
-// 凭据(事务句柄)。package / service 的还原手段来自宿主自己的账本
-// (dnf history undo / apt before-state / systemd 单元快照),不是文件系统快照。
+// HasRollbackHandle reports whether a change of this kind can produce a
+// rollback handle (transaction handle) after apply. package / service restore
+// through host-owned ledgers (dnf history undo / apt before-state / systemd
+// unit snapshots), not filesystem snapshots.
 //
-// 与 HasRollbackPoint 分开,是因为两者在时间上不同:内建回滚点在 apply 之前
-// 就成立,凭据型要到 apply 之后才知道抓没抓到(抓不到时执行侧把结局改判成
-// refused)。把两者并成一张表,任一侧的语义都会被另一侧带偏。
+// Kept separate from HasRollbackPoint because their timing differs: a built-in
+// rollback point holds before apply, while a handle is only known after apply
+// (if not captured, the executor reclassifies the outcome as refused). Merging
+// them into one table would bias the semantics of one side by the other.
 func HasRollbackHandle(k Kind) bool {
 	return k == KindPackage || k == KindService
 }
 
-// AdmitsHighRisk 报告高危变更在该 kind 上有没有**可承诺的还原手段**:
-// 内建回滚点,或执行器可产出的回滚凭据。
+// AdmitsHighRisk reports whether a high-risk change on this kind has a
+// promisable restore mechanism: a built-in rollback point or a rollback handle
+// the executor can produce.
 //
-// 这是控制面准入(scheduler 决定发不发 RPC)与 agent 准入(apply_intent
-// 决定收不收)共用的唯一判定。两边各写一份的代价在真机验收里出现过:
-// 控制面只按 kind == file 判,把 package / service 高危全挡在门外,而 agent
-// 本来收得下 —— 同一份契约两种口径。
+// This is the single decision shared by control-plane admission (scheduler
+// decides whether to send an RPC) and agent admission (apply_intent decides
+// whether to accept). Duplicating it on both sides caused real acceptance
+// drift: the control plane checked only kind == file and blocked all
+// package / service high-risk changes while the agent would have accepted them
+// — two readings of one contract.
 func AdmitsHighRisk(k Kind) bool {
 	return HasRollbackPoint(k) || HasRollbackHandle(k)
 }
 
-// Resource 是 manifest `resources` 数组的条目类型:插件声明"我管理哪类
-// 资源的哪些实例、期望什么状态"。DesiredState 的取值词汇由各 provider
-// 定义(如 service 的 active/inactive),本层不枚举。
+// Resource is the entry type of the manifest `resources` array: a plugin
+// declares which instances of which resource category it manages and what
+// desired state they should have. DesiredState vocabulary is defined by each
+// provider (e.g. active/inactive for service); this layer does not enumerate it.
 type Resource struct {
-	Kind         Kind   `json:"kind"`          // 资源类别(必须是已定义常量之一)
-	Name         string `json:"name"`          // 资源名(单段,无路径语义;"*" 表示全类通配)
-	DesiredState string `json:"desired_state"` // 期望状态(provider 层词汇表,允许为空)
+	Kind         Kind   `json:"kind"`          // resource category (must be one of the defined constants)
+	Name         string `json:"name"`          // resource name (single segment, no path semantics; "*" is a whole-category wildcard)
+	DesiredState string `json:"desired_state"` // desired state (provider vocabulary, may be empty)
 }
 
-// ServiceState 是 service 资源的查询/状态载荷类型(service.query、service.list
-// 与 state.jsonl 共用)。Properties 键为 systemctl 属性名原文;Kind 用裸字符串
-// 而非强类型 Kind,反序列化端零转换。Conditions 是 Properties 之上的派生语义层
-// (由 provider 在观测后生成),不替代 Properties。
+// ServiceState is the query/status payload type for service resources (shared
+// by service.query, service.list and state.jsonl). Properties keys are verbatim
+// systemctl property names; Kind is a bare string rather than typed Kind so
+// deserialization needs no conversion. Conditions is a derived semantic layer on
+// top of Properties (generated by the provider after observation), not a
+// replacement for Properties.
 type ServiceState struct {
-	Kind         string            `json:"kind"`                 // 恒为 "service"(与 Resource.Kind 序列化值同词表)
-	Name         string            `json:"name"`                 // 单元名(如 "sshd.service")
-	DesiredState string            `json:"desired_state"`        // 期望状态;查询结果可为空(观测态无期望)
-	Properties   map[string]string `json:"properties"`           // systemctl 属性原文键值对
-	Conditions   []Condition       `json:"conditions,omitempty"` // Properties 之上的派生语义,由 provider 观测后生成
+	Kind         string            `json:"kind"`                 // always "service" (same vocabulary as serialized Resource.Kind)
+	Name         string            `json:"name"`                 // unit name (e.g. "sshd.service")
+	DesiredState string            `json:"desired_state"`        // desired state; query results may be empty (observed state has no desired state)
+	Properties   map[string]string `json:"properties"`           // verbatim systemctl property key-value pairs
+	Conditions   []Condition       `json:"conditions,omitempty"` // derived semantics over Properties, generated by the provider after observation
 }
 
-// Validate 逐字段校验资源声明,聚合全部缺陷后一次性报错(fail-closed):
-// Kind 必填且命中封闭注册表;Name 必填、不含空字节、不含 '/' 或 ".."
-// (资源名是单段标识,堵住消费方把 Name 拼进路径/单元名时的遍历通道)。
-// DesiredState 不做枚举校验:取值词汇属于各 provider 的领域,本层只钉形态
-// (允许空串)。
+// Validate checks resource declarations field by field and reports all defects
+// at once (fail-closed): Kind is required and must be in the closed registry;
+// Name is required and free of NUL bytes, '/' and ".." (a resource name is a
+// single-segment identifier, blocking traversal when consumers splice Name into
+// paths or unit names). DesiredState has no enum validation: its vocabulary
+// belongs to each provider, and this layer pins only shape (empty allowed).
 func (r *Resource) Validate() error {
 	if r == nil {
 		return fmt.Errorf("objectmodel: resource 条目缺失:数组元素不得为 null")
@@ -149,8 +166,8 @@ func (r *Resource) Validate() error {
 	return nil
 }
 
-// ValidateResource 是 (*Resource).Validate 的包级函数形态,供 manifest 校验
-// 对 `resources` 数组逐条目调用;nil 条目同样拒绝。
+// ValidateResource is the package-level form of (*Resource).Validate for
+// manifest validation to call per entry of `resources`; nil entries are rejected too.
 func ValidateResource(r *Resource) error {
 	return r.Validate()
 }

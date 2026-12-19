@@ -1,28 +1,26 @@
-// Package blueprint 测试:类型、注册表、secret 引用解析与 confirm_token 契约。
+// Package blueprint tests: types, registry, secret reference resolution and the
+// confirm_token contract.
 //
-// ## 安全强约束(框架层):明文 secret 永不出现在 audit log
+// Security invariant (framework-level): plaintext secrets never enter audit
+// logs. This package and the daedalus.blueprint plugin both promise that no
+// real secret value (plaintext password, token, key) is written to the audit
+// log. Before KWallet / LoadCredential retrieval is wired (issue #033),
+// params accept only secret:// references and reject plaintext; post_check
+// subprocess stdout/stderr stays out of audit unless explicitly opted in.
 //
-// 本包与 daedalus.blueprint 插件共同承诺:任何 secret 真值(明文密码、
-// token、密钥)绝不写入 audit log。该约束是框架层强约束,来源:
-//
-//   - issue #033(secrets):KWallet / LoadCredential 真值获取接入前,
-//     params 只接受 secret:// 引用,明文直接拒;
-//   - plan daedalus-blueprint-p1 §6 第 5 条:post_check 子进程 stdout/stderr
-//     默认不进 audit(防 secret 泄漏),仅显式 opt-in 时经审计通道。
-//
-// ## 工具实现的强制路径
-//
-// 任何工具实现(render / apply)在构建 audit args 之前,必须先经
-// ResolveSecret 完成 secret 引用校验:合法引用才允许解析真值;
-// 明文(非 secret:// 前缀)在 ResolveSecret 即返回 error,绝不流入
-// 渲染结果或 audit 参数。守门测试 TestResolveSecret_FailClosed_NoPlaintext
-// 锁定该防线——若实现绕过 ResolveSecret 直接把明文塞进 audit args,
-// 该测试保持通过但框架约束被违反,review 时以本注释为审查锚点。
+// Enforcement path: every tool implementation (render / apply) must validate
+// secret references through ResolveSecret before building audit args; valid
+// references alone may resolve values, while non-secret:// input errors in
+// ResolveSecret and never reaches rendered output or audit args. The guard
+// test TestResolveSecret_FailClosed_NoPlaintext locks this line: if an
+// implementation bypasses ResolveSecret and puts plaintext into audit args,
+// that test still passes while the framework constraint is violated, so this
+// comment is the review anchor.
 package blueprint
 
 import "testing"
 
-// 测试用最小合法 manifest(仅填通过校验所需字段)。
+// Minimal valid manifest for tests (only fields required to pass validation).
 func validManifest() *BlueprintManifest {
 	return &BlueprintManifest{
 		ID:             "nginx-vhost",
@@ -36,8 +34,8 @@ func validManifest() *BlueprintManifest {
 	}
 }
 
-// TestBlueprint_New_Happy 验证从合法 manifest 构造 Blueprint 成功,
-// 且 RequiredTools 与 manifest 底层数组不共享(独立拷贝,防外部修改)。
+// TestBlueprint_New_Happy verifies construction from a valid manifest succeeds
+// and RequiredTools does not share the manifest backing array (defensive copy).
 func TestBlueprint_New_Happy(t *testing.T) {
 	m := validManifest()
 
@@ -70,14 +68,14 @@ func TestBlueprint_New_Happy(t *testing.T) {
 		t.Fatalf("RequiredTools = %v,期望 [nginx systemctl]", b.RequiredTools)
 	}
 
-	// 修改 manifest 的 RequiredTools 不得影响已构造实例(独立拷贝)。
+	// Mutating the manifest's RequiredTools must not affect the constructed instance (independent copy).
 	m.RequiredTools[0] = "mutated"
 	if b.RequiredTools[0] == "mutated" {
 		t.Error("RequiredTools 与 manifest 共享底层数组,期望独立拷贝")
 	}
 }
 
-// TestBlueprint_New_EmptyID 验证空 ID 被拒绝。
+// TestBlueprint_New_EmptyID verifies an empty ID is rejected.
 func TestBlueprint_New_EmptyID(t *testing.T) {
 	m := validManifest()
 	m.ID = ""
@@ -87,7 +85,7 @@ func TestBlueprint_New_EmptyID(t *testing.T) {
 	}
 }
 
-// TestBlueprint_New_EmptyVersion 验证空版本被拒绝。
+// TestBlueprint_New_EmptyVersion verifies an empty version is rejected.
 func TestBlueprint_New_EmptyVersion(t *testing.T) {
 	m := validManifest()
 	m.Version = ""
@@ -97,7 +95,7 @@ func TestBlueprint_New_EmptyVersion(t *testing.T) {
 	}
 }
 
-// TestBlueprint_New_MissingRequiredTools 验证空工具列表被拒绝。
+// TestBlueprint_New_MissingRequiredTools verifies an empty tool list is rejected.
 func TestBlueprint_New_MissingRequiredTools(t *testing.T) {
 	m := validManifest()
 	m.RequiredTools = nil
@@ -107,7 +105,7 @@ func TestBlueprint_New_MissingRequiredTools(t *testing.T) {
 	}
 }
 
-// TestBlueprint_New_NoPlaceholder 验证输出路径模板不含 {param} 占位符被拒绝。
+// TestBlueprint_New_NoPlaceholder verifies an output path template without a {param} placeholder is rejected.
 func TestBlueprint_New_NoPlaceholder(t *testing.T) {
 	m := validManifest()
 	m.OutputPathTmpl = "/etc/nginx/conf.d/site.conf"
@@ -117,8 +115,8 @@ func TestBlueprint_New_NoPlaceholder(t *testing.T) {
 	}
 }
 
-// TestBlueprint_New_EmptyPlaceholder 验证空占位符 "{}" 不视为有效占位符
-// (无参数名可替换,拒绝构造)。
+// TestBlueprint_New_EmptyPlaceholder verifies the empty placeholder "{}" is
+// not valid (no parameter name to substitute) and construction is rejected.
 func TestBlueprint_New_EmptyPlaceholder(t *testing.T) {
 	m := validManifest()
 	m.OutputPathTmpl = "/etc/nginx/conf.d/{}.conf"

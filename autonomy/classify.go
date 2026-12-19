@@ -1,12 +1,14 @@
-// 档位判定:纯函数,判定顺序即规则优先级(first match wins)。
+// Tier classification: pure function; evaluation order is rule priority (first match wins).
 package autonomy
 
 import "strings"
 
-// Classify 判定目标作用域的自主档位。顺序固定:危险名单(含机器高危属性)→
-// 域闸门 → 属性未知闸门 → 用户规则 → 出厂预设 → 兜底第三档,前几层任何配置都放宽不了。
-// auto 只有 start + enabled + !running + 属性已知才成立,否则降为第二档,
-// 出厂预设与用户规则一视同仁。
+// Classify decides the autonomy tier for the target scope. Order is fixed:
+// deny list (including machine high-risk attributes) -> domain gate ->
+// unknown-attributes gate -> user rules -> factory presets -> third-tier fallback;
+// no configuration can relax any earlier layer. auto holds only for
+// start + enabled + !running with known attributes, otherwise it downgrades to
+// confirm; factory presets and user rules are treated identically.
 func (c *Config) Classify(target Scope, attrs Attributes) Decision {
 	if c == nil {
 		return Decision{Tier: TierHuman, Reason: ReasonFallback}
@@ -14,15 +16,16 @@ func (c *Config) Classify(target Scope, attrs Attributes) Decision {
 	if c.hitDeny(target) || attrs.HighRisk {
 		return Decision{Tier: TierHuman, Reason: ReasonDeny}
 	}
-	// 越过用户域的对象不可放宽:运行时的 system 域先拦,属性域只要不是字面 "user"
-	// (含空串、大小写变体与其他取值)同样按最严处理。
+	// Objects outside the user domain cannot be relaxed: the runtime system
+	// domain is blocked first, and the attribute domain is strict unless it is
+	// the literal "user" (empty string, case variants and any other value).
 	if target.Runtime == "systemd" && target.Domain == "system" {
 		return Decision{Tier: TierHuman, Reason: ReasonDomain}
 	}
 	if attrs.Domain != "user" {
 		return Decision{Tier: TierHuman, Reason: ReasonDomain}
 	}
-	// 属性查不到一律第三档:这是规格里唯一的无条件 fail-closed 边界,用户规则也不例外。
+	// Unknown attributes always fall to the third tier: the only unconditional fail-closed boundary in the spec, user rules included.
 	if !attrs.Known {
 		return Decision{Tier: TierHuman, Reason: ReasonFallback}
 	}
@@ -35,9 +38,10 @@ func (c *Config) Classify(target Scope, attrs Attributes) Decision {
 	return Decision{Tier: TierHuman, Reason: ReasonFallback}
 }
 
-// hitDeny 判定目标是否落在危险名单里:作用域模式逐段匹配,裸名前缀按前缀命中
-// (与 fleet 的 high_risk_services 同语义)。坏条目按命中处理:安全名单宁可误伤,
-// 不可静默失效。
+// hitDeny reports whether the target matches the deny list: scope patterns match
+// segment by segment, and bare-name prefixes match by prefix (same semantics as
+// fleet high_risk_services). Malformed entries count as hits: the safety list
+// prefers over-blocking over silently failing open.
 func (c *Config) hitDeny(target Scope) bool {
 	for _, raw := range c.Deny {
 		p, err := parsePattern(raw)
@@ -56,9 +60,10 @@ func (c *Config) hitDeny(target Scope) bool {
 	return false
 }
 
-// matchRules 按规则序逐条匹配,首命中生效;auto 档还要过降档条件这一关。
-// 坏规则(作用域解析失败或档位不在三值内)按 fail-closed 处理:直接落第三档,
-// 与 hitDeny 对坏条目的处理同向 —— 静默跳过等于放宽。
+// matchRules evaluates rules in order and returns on the first match; an auto
+// tier must also pass the downgrade condition. Malformed rules (scope parse
+// failure or tier outside the three values) fail closed to the third tier, the
+// same direction as hitDeny on malformed entries: silently skipping relaxes.
 func (c *Config) matchRules(rules []Rule, target Scope, attrs Attributes, reason string) (Decision, bool) {
 	for _, rule := range rules {
 		pattern, err := ParseScope(rule.Scope)
@@ -86,7 +91,7 @@ func (c *Config) matchRules(rules []Rule, target Scope, attrs Attributes, reason
 	return Decision{}, false
 }
 
-// canDowngrade 是唯一的降档条件:start + enabled + !running + 属性已知。
+// canDowngrade is the sole downgrade condition: start + enabled + !running + known attributes.
 func canDowngrade(target Scope, attrs Attributes) bool {
 	return target.Action == "start" && attrs.Enabled && !attrs.Running && attrs.Known
 }

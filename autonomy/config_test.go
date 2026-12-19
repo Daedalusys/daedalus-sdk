@@ -1,5 +1,6 @@
-// 严格加载的行为测试:未知键/非法 tier/relaxed 误用/TOML 语法错/非法作用域/
-// 文件缺失/只覆盖用户规则/路径解析链。
+// Strict-load behavior tests: unknown keys, invalid tier, relaxed misuse, TOML
+// syntax errors, invalid scopes, missing files, user-only overrides, and the
+// path resolution chain.
 package autonomy_test
 
 import (
@@ -14,7 +15,7 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/autonomy"
 )
 
-// writeTemp 把内容写入临时文件并返回路径:加载测试只关心文件内容。
+// writeTemp writes content to a temporary file and returns its path: load tests only care about file contents.
 func writeTemp(t *testing.T, name, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
@@ -24,7 +25,7 @@ func writeTemp(t *testing.T, name, content string) string {
 	return path
 }
 
-// TestLoadRejectsUnknownKey 钉住 fail-closed:拼写错误不得被静默忽略。
+// TestLoadRejectsUnknownKey pins fail-closed behavior: typos must not be silently ignored.
 func TestLoadRejectsUnknownKey(t *testing.T) {
 	path := writeTemp(t, "autonomy.toml", "typo_key = 1\n")
 	cfg, err := autonomy.Load(path)
@@ -36,7 +37,7 @@ func TestLoadRejectsUnknownKey(t *testing.T) {
 	}
 }
 
-// TestLoadRejectsBadTier 钉住档位取值封闭:表外档位不得退回默认。
+// TestLoadRejectsBadTier pins the closed tier set: out-of-vocabulary tiers must not fall back to defaults.
 func TestLoadRejectsBadTier(t *testing.T) {
 	path := writeTemp(t, "autonomy.toml", `
 [[rule]]
@@ -52,7 +53,7 @@ tier = "sometimes"
 	}
 }
 
-// TestLoadRejectsRelaxedOutsideConfirm 钉住 relaxed 是"显式放宽"标记,只允许落在 confirm 上。
+// TestLoadRejectsRelaxedOutsideConfirm pins that relaxed is an explicit-relaxation marker allowed only on confirm.
 func TestLoadRejectsRelaxedOutsideConfirm(t *testing.T) {
 	for _, tier := range []string{"auto", "human"} {
 		t.Run(tier, func(t *testing.T) {
@@ -73,7 +74,7 @@ relaxed = true
 	}
 }
 
-// TestLoadRejectsBrokenToml 钉住 TOML 语法错:直接报错,不退默认。
+// TestLoadRejectsBrokenToml pins TOML syntax errors: report an error, never fall back to defaults.
 func TestLoadRejectsBrokenToml(t *testing.T) {
 	path := writeTemp(t, "autonomy.toml", "[[rule]\nscope = \"systemd:user:start:myapp.service\"\n")
 	cfg, err := autonomy.Load(path)
@@ -83,13 +84,13 @@ func TestLoadRejectsBrokenToml(t *testing.T) {
 	if !strings.Contains(err.Error(), "解析") {
 		t.Fatalf("错误信息应点明解析失败: %v", err)
 	}
-	// 类型不匹配也会落到这条错误,不得再统称"TOML 损坏"误导排障方向。
+	// Type mismatches also land on this error, so do not label it "TOML corrupt" and mislead debugging.
 	if strings.Contains(err.Error(), "损坏") {
 		t.Fatalf("解析失败不应统称 TOML 损坏: %v", err)
 	}
 }
 
-// TestLoadRejectsBadScope 钉住作用域/名单的加载期校验:坏条目不得静默丢弃。
+// TestLoadRejectsBadScope pins load-time scope/list validation: bad entries must not be silently dropped.
 func TestLoadRejectsBadScope(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -110,8 +111,8 @@ func TestLoadRejectsBadScope(t *testing.T) {
 	}
 }
 
-// TestNonSystemdPatternRequiresAction 钉住非 systemd 名单必须写 action:target,
-// 不接受只写目标的"任意动作"宽松形态。
+// TestNonSystemdPatternRequiresAction pins that non-systemd deny patterns must
+// specify action:target and never accept the looser target-only any-action form.
 func TestNonSystemdPatternRequiresAction(t *testing.T) {
 	bad := writeTemp(t, "bad.toml", "deny = [\"podman:test-*\"]\n")
 	if cfg, err := autonomy.Load(bad); err == nil {
@@ -124,8 +125,9 @@ func TestNonSystemdPatternRequiresAction(t *testing.T) {
 	}
 }
 
-// TestLoadRejectsDuplicateSigner 钉住同名签发者只允许一条:
-// 「首条即胜」会让后来加的收紧条目静默失效(配置更严、行为更松)。
+// TestLoadRejectsDuplicateSigner pins that a signer name may appear only once:
+// first-match-wins would silently drop a later stricter entry, making the config
+// look stricter while behaving looser.
 func TestLoadRejectsDuplicateSigner(t *testing.T) {
 	path := writeTemp(t, "autonomy.toml", `
 [[signer]]
@@ -149,8 +151,8 @@ max_uses = 1
 	}
 }
 
-// TestLoadRejectsZeroSignerBounds 钉住上限必须显式写正数:
-// 若「缺省/0 = 不限制」,少写一个字段就变成了放宽权限。
+// TestLoadRejectsZeroSignerBounds pins that limits must be explicitly positive:
+// treating missing/0 as unlimited would let omitting a field relax permissions.
 func TestLoadRejectsZeroSignerBounds(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -198,9 +200,10 @@ max_uses = 0
 	}
 }
 
-// TestLoadRejectsLaxMaxScope 钉住 max_scope 与消费侧用同一套严格语法:
-// 省略动作段(= 缺目标段)的宽松形态要在加载期就拒,否则会变成
-// 「配置合法、签发永远失败」的静默死配置。
+// TestLoadRejectsLaxMaxScope pins that max_scope uses the same strict grammar
+// as the consumer side: the looser form omitting the action (and target)
+// segment must be rejected at load time, otherwise the config looks valid while
+// issuance can never succeed.
 func TestLoadRejectsLaxMaxScope(t *testing.T) {
 	bad := writeTemp(t, "bad.toml", `
 [[signer]]
@@ -229,7 +232,7 @@ max_uses = 2
 	}
 }
 
-// TestLoadMissingReturnsErrNotFound 钉住哨兵:缺失由调用方决定回退。
+// TestLoadMissingReturnsErrNotFound pins the sentinel: callers decide whether a missing file falls back.
 func TestLoadMissingReturnsErrNotFound(t *testing.T) {
 	_, err := autonomy.Load(filepath.Join(t.TempDir(), "absent.toml"))
 	if !errors.Is(err, autonomy.ErrNotFound) {
@@ -237,7 +240,7 @@ func TestLoadMissingReturnsErrNotFound(t *testing.T) {
 	}
 }
 
-// TestLoadOverridesRulesOnly 钉住覆盖范围:文件只写用户面,预设恒来自 Default()。
+// TestLoadOverridesRulesOnly pins the override surface: the file writes user sections only, presets always come from Default().
 func TestLoadOverridesRulesOnly(t *testing.T) {
 	path := writeTemp(t, "autonomy.toml", `
 deny = ["systemd:user:db-*"]
@@ -275,7 +278,7 @@ relaxed = true
 	}
 }
 
-// TestLoadConfiguredEnvOverride 钉住路径解析链:env 优先且必须是绝对路径。
+// TestLoadConfiguredEnvOverride pins the path resolution chain: env takes precedence and must be absolute.
 func TestLoadConfiguredEnvOverride(t *testing.T) {
 	path := writeTemp(t, "autonomy.toml", "deny = [\"systemd:user:db-*\"]\n")
 	t.Setenv(autonomy.EnvPath, path)
@@ -287,7 +290,7 @@ func TestLoadConfiguredEnvOverride(t *testing.T) {
 		t.Fatalf("env 覆盖未生效: %+v", cfg.Deny)
 	}
 
-	// 相对路径必须被点名为"非法覆盖值",不能靠"读生产路径失败"碰巧满足断言。
+	// A relative path must be explicitly rejected as an invalid override, not accidentally pass via a production-path read failure.
 	t.Setenv(autonomy.EnvPath, "relative.toml")
 	if _, err := autonomy.LoadConfigured(); !errors.Is(err, autonomy.ErrEnvNotAbsolute) {
 		t.Fatalf("env 为相对路径应返回 ErrEnvNotAbsolute,得到: %v", err)
@@ -299,7 +302,7 @@ func TestLoadConfiguredEnvOverride(t *testing.T) {
 	}
 }
 
-// TestLoadConfiguredFallsBackToProductionPath 钉住路径链的第三段:env 未设 ⇒ 读生产路径。
+// TestLoadConfiguredFallsBackToProductionPath pins the final link: with env unset, read the production path.
 func TestLoadConfiguredFallsBackToProductionPath(t *testing.T) {
 	old, had := os.LookupEnv(autonomy.EnvPath)
 	if err := os.Unsetenv(autonomy.EnvPath); err != nil {
@@ -320,7 +323,7 @@ func TestLoadConfiguredFallsBackToProductionPath(t *testing.T) {
 		}
 		return
 	}
-	// 生产文件存在时,必须是真的读了它:不该再报 ErrNotFound。
+	// When the production file exists it must actually be read: ErrNotFound is no longer acceptable.
 	if errors.Is(err, autonomy.ErrNotFound) {
 		t.Fatalf("env 未设时应读生产路径 %s: %v", autonomy.ProductionPath, err)
 	}

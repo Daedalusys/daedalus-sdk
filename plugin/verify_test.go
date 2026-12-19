@@ -1,5 +1,6 @@
-// verify.go 的完整性对抗测试:checksum 篡改(文件字节/摘要值)、zip bomb 限额、
-// 条目集合与 checksums 集合双向不一致。恶意 zip 的构造工具见同包测试文件。
+// Adversarial integrity tests for verify.go: checksum tampering (file bytes or
+// digest values), zip bomb limits, and bidirectional entry-set vs checksums-set
+// mismatch. Malicious zip builders live in the same package's test files.
 package plugin
 
 import (
@@ -14,8 +15,8 @@ import (
 	"testing"
 )
 
-// tamper 把已打包 zip 中名为 name 的条目内容改写为 content(其余原样),
-// 模拟"包在传输/存储介质上被篡改"。
+// tamper rewrites entry name in a packed zip to content (leaving the rest
+// unchanged), simulating tampering in transit or at rest.
 func tamper(t *testing.T, zipPath, name string, content []byte) {
 	t.Helper()
 	zr, err := zip.OpenReader(zipPath)
@@ -55,10 +56,10 @@ func tamper(t *testing.T, zipPath, name string, content []byte) {
 	}
 }
 
-// TestVerify_ChecksumTamper 证明篡改检测真实有效(不是永远绿的假测试):
-//   - 改文件字节 → 条目摘要不匹配;
-//   - 改 manifest 里的摘要值 → manifest 自摘要不匹配;
-//   - checksum 声明了不存在的条目 → 拒绝。
+// TestVerify_ChecksumTamper proves tamper detection is real (not always-green):
+//   - changed file bytes -> entry digest mismatch;
+//   - changed digest value in the manifest -> manifest self-digest mismatch;
+//   - checksum declaring a missing entry -> rejected.
 func TestVerify_ChecksumTamper(t *testing.T) {
 	src := writeMinimalPlugin(t, "")
 	zipPath := filepath.Join(t.TempDir(), "pkg.zip")
@@ -84,7 +85,7 @@ func TestVerify_ChecksumTamper(t *testing.T) {
 		if _, err := Pack(src, p); err != nil {
 			t.Fatal(err)
 		}
-		// 读取包内 manifest,把一个摘要末位 hex 改掉后重写回包。
+		// Read the in-package manifest, flip the last hex digit of one digest, and rewrite the archive.
 		zr, err := zip.OpenReader(p)
 		if err != nil {
 			t.Fatal(err)
@@ -127,7 +128,7 @@ func flipHex(c byte) string {
 	return "0"
 }
 
-// TestVerify_ZipBomb 锁定单条目限额:声明尺寸与真实尺寸两条路径都要拦下。
+// TestVerify_ZipBomb locks the per-entry limit: both declared and actual size paths must reject.
 func TestVerify_ZipBomb(t *testing.T) {
 	src := writeMinimalPlugin(t, "")
 	zipPath := filepath.Join(t.TempDir(), "pkg.zip")
@@ -137,7 +138,7 @@ func TestVerify_ZipBomb(t *testing.T) {
 
 	orig := maxEntrySize
 	t.Cleanup(func() { maxEntrySize = orig })
-	maxEntrySize = 8 // 把上限压到 8 字节,正常包立即触发拒绝。
+	maxEntrySize = 8 // lower the limit to 8 bytes so a normal package triggers rejection immediately.
 
 	if _, err := Verify(zipPath, t.TempDir()); err == nil ||
 		!strings.Contains(err.Error(), "zip bomb 拒绝") {
@@ -145,7 +146,7 @@ func TestVerify_ZipBomb(t *testing.T) {
 	}
 }
 
-// TestVerify_CollectionMismatch 锁定条目集合与 checksums 集合的双向一致性。
+// TestVerify_CollectionMismatch locks bidirectional consistency between the entry set and the checksums set.
 func TestVerify_CollectionMismatch(t *testing.T) {
 	src := writeMinimalPlugin(t, "")
 
@@ -193,7 +194,7 @@ func TestVerify_CollectionMismatch(t *testing.T) {
 	})
 }
 
-// appendEntry 向既有 zip 追加一个条目(模拟绕过打包器注入文件)。
+// appendEntry appends an entry to an existing zip (simulating a file injected while bypassing the packager).
 func appendEntry(t *testing.T, zipPath, name string, content []byte, mode fs.FileMode) {
 	t.Helper()
 	zr, err := zip.OpenReader(zipPath)
