@@ -10,7 +10,8 @@ import (
 	"testing"
 )
 
-// recordLine 用真实 Record.Line() 造一行合法审计 JSON(无链约束,只验证迭代顺序)。
+// recordLine builds one valid audit JSON line with the real Record.Line()
+// (no chain constraints; only the iteration order is verified).
 func recordLine(ts, prev, hash string) string {
 	return (&Record{
 		Timestamp: ts, Identity: "i", Tool: "t", Args: NewObject(),
@@ -72,7 +73,8 @@ func setupThreeSegments(t *testing.T) (logPath, archiveDir string) {
 	return logPath, archiveDir
 }
 
-// TestOpenLog_OldestFirst_IteratesAcrossArchives:归档(旧→新)+ 活跃在最末。
+// TestOpenLog_OldestFirst_IteratesAcrossArchives: archives (old → new) plus the
+// active file last.
 func TestOpenLog_OldestFirst_IteratesAcrossArchives(t *testing.T) {
 	logPath, _ := setupThreeSegments(t)
 	r, err := OpenLog(logPath, OldestFirst)
@@ -92,7 +94,8 @@ func TestOpenLog_OldestFirst_IteratesAcrossArchives(t *testing.T) {
 	}
 }
 
-// TestOpenLog_NewestFirst_ActiveFirst:活跃最前,归档(新→旧)在后,供 tx 扫描短路。
+// TestOpenLog_NewestFirst_ActiveFirst: the active file first, archives
+// (new → old) after it, so a tx scan can short-circuit.
 func TestOpenLog_NewestFirst_ActiveFirst(t *testing.T) {
 	logPath, _ := setupThreeSegments(t)
 	r, err := OpenLog(logPath, NewestFirst)
@@ -112,7 +115,8 @@ func TestOpenLog_NewestFirst_ActiveFirst(t *testing.T) {
 	}
 }
 
-// TestOpenLog_NoArchiveDir 只迭代活跃文件(archive 目录不存在)。
+// TestOpenLog_NoArchiveDir iterates the active file only (no archive
+// directory).
 func TestOpenLog_NoArchiveDir(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "audit.jsonl")
@@ -129,29 +133,33 @@ func TestOpenLog_NoArchiveDir(t *testing.T) {
 	}
 }
 
-// TestOpenLog_ExcludesPrunedJSONLFromSegments:ledger 文件(同名 .jsonl / .jsonl.gz)
-// 路径含 .jsonl. 子串,不能误判为归档段。OpenLog 走 dir(logPath)/archive 目录,
-// 过滤需以活跃 base 名("audit.jsonl.")为前缀。
+// TestOpenLog_ExcludesPrunedJSONLFromSegments: ledger files (same-named .jsonl /
+// .jsonl.gz) contain the ".jsonl." substring and must not be misread as archive
+// segments. OpenLog walks dir(logPath)/archive, so the filter has to key on
+// the active base name ("audit.jsonl.") as a prefix.
 func TestOpenLog_ExcludesPrunedJSONLFromSegments(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "audit.jsonl")
 	ar := filepath.Join(dir, "archive")
 	os.MkdirAll(ar, 0o750)
-	// 写一段真归档
+	// Write one real archive segment.
 	writeArchiveGz(t, ar, "audit.jsonl.20260101T000000.000000Z.jsonl.gz",
 		recordLine("2026-01-01T00:00:00+00:00", hashN(0), hashN(1)))
-	// 投毒:ledger 文件 + 同名 .jsonl.gz(都含 .jsonl. 子串,旧过滤误判段)
+	// Poison: ledger file + same-named .jsonl.gz (both contain the ".jsonl."
+	// substring, which the old filter misread as a segment)
 	for _, poison := range []string{"pruned.jsonl", "pruned.jsonl.gz"} {
 		os.WriteFile(filepath.Join(ar, poison), []byte("a\n"), 0o640)
 	}
-	// OpenLog 在 archive 不为空时允许活跃缺失;为了不触发 NoneActive 报,补一个空活跃。
+	// OpenLog allows a missing active file when the archive is not empty; add an
+	// empty active file so the NoneActive error does not fire.
 	os.WriteFile(logPath, nil, 0o640)
 	r, err := OpenLog(logPath, OldestFirst)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	// 只能拿到真段那 1 条;poison 两条都不该被当段解析(也不该触发损坏报错)
+	// Only the real segment's 1 record may show up; neither poison file may be
+	// parsed as a segment (nor raise a corruption error)
 	got := collectOpenLog(t, r)
 	if len(got) != 1 || got[0] != hashN(1) {
 		t.Fatalf("pruned*.jsonl 被误判为段,got %v", got)

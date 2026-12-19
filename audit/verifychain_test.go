@@ -8,9 +8,11 @@ import (
 	"testing"
 )
 
-// manualRotateForTest 是测试期"手动模拟一次轮转"辅助:读活跃文件末条 entry_hash,
-// 写 .tail,rename 活跃到 archive/<name>.jsonl,新建空活跃文件。返回末哈希。
-// 未压缩(留给 T6 验证 gz 路径;VerifyChain 既吃 .jsonl 也吃 .jsonl.gz)。
+// manualRotateForTest is the test-time helper that "manually simulates one
+// rotation": read the active file's last entry_hash, write .tail, rename the
+// active file to archive/<name>.jsonl and create an empty active file. Returns
+// the last hash.
+// The segment stays uncompressed (VerifyChain accepts both .jsonl and .jsonl.gz).
 func manualRotateForTest(t *testing.T, active, archiveDir, name string) string {
 	t.Helper()
 	f, err := os.Open(active)
@@ -37,7 +39,8 @@ func manualRotateForTest(t *testing.T, active, archiveDir, name string) string {
 	return h
 }
 
-// scanSegmentFile 读一段 .jsonl(无链校验),返回首 prev / 末 entry_hash / 末非 tx / 条数。
+// scanSegmentFile reads one .jsonl segment (no chain verification) and returns
+// the first prev / last entry_hash / last non-tx / record count.
 func scanSegmentFile(t *testing.T, path string) (firstPrev, last, lastNonTx string, entries int) {
 	t.Helper()
 	f, err := os.Open(path)
@@ -73,14 +76,15 @@ func scanSegmentFile(t *testing.T, path string) (firstPrev, last, lastNonTx stri
 	return
 }
 
-// TestVerifyChain_NoLedger_TwoArchivesPlusActive 跨两段归档 + 活跃,无 ledger,
-// 起点为创世,期望整链计数正确(6)。
+// TestVerifyChain_NoLedger_TwoArchivesPlusActive spans two archive segments
+// plus the active file with no ledger, starting from genesis; the whole-chain
+// count must be right (6).
 func TestVerifyChain_NoLedger_TwoArchivesPlusActive(t *testing.T) {
 	dir := t.TempDir()
 	active := filepath.Join(dir, "audit.jsonl")
 	archiveDir := filepath.Join(dir, "archive")
 
-	// 段 A:3 条
+	// Segment A: 3 records.
 	for i := 0; i < 3; i++ {
 		if _, err := LogAudit(Entry{Tool: "t", LogPath: active}); err != nil {
 			t.Fatal(err)
@@ -88,7 +92,7 @@ func TestVerifyChain_NoLedger_TwoArchivesPlusActive(t *testing.T) {
 	}
 	manualRotateForTest(t, active, archiveDir, "audit.jsonl.20260101T000000.000000Z")
 
-	// 段 B:2 条
+	// Segment B: 2 records.
 	for i := 0; i < 2; i++ {
 		if _, err := LogAudit(Entry{Tool: "t", LogPath: active}); err != nil {
 			t.Fatal(err)
@@ -96,7 +100,7 @@ func TestVerifyChain_NoLedger_TwoArchivesPlusActive(t *testing.T) {
 	}
 	manualRotateForTest(t, active, archiveDir, "audit.jsonl.20260102T000000.000000Z")
 
-	// 活跃:1 条
+	// Active file: 1 record.
 	if _, err := LogAudit(Entry{Tool: "t", LogPath: active}); err != nil {
 		t.Fatal(err)
 	}
@@ -110,8 +114,9 @@ func TestVerifyChain_NoLedger_TwoArchivesPlusActive(t *testing.T) {
 	}
 }
 
-// TestVerifyChain_WithPrunedLedger_PassesAfterMiddleArchiveDeleted 删最老段,
-// 用 prune ledger 锚定链骨,VerifyChain 仍通过并算准记录数。
+// TestVerifyChain_WithPrunedLedger_PassesAfterMiddleArchiveDeleted deletes the
+// oldest segment and anchors the chain bones with the prune ledger;
+// VerifyChain still passes and counts the records correctly.
 func TestVerifyChain_WithPrunedLedger_PassesAfterMiddleArchiveDeleted(t *testing.T) {
 	dir := t.TempDir()
 	active := filepath.Join(dir, "audit.jsonl")
@@ -134,7 +139,7 @@ func TestVerifyChain_WithPrunedLedger_PassesAfterMiddleArchiveDeleted(t *testing
 		t.Fatal(err)
 	}
 
-	// 读段 A 的骨头,然后删除。
+	// Read segment A's bones, then delete it.
 	firstPrevA, lastA, lastNonTxA, entriesA := scanSegmentFile(t, segA)
 	if firstPrevA != GenesisHash {
 		t.Fatalf("段 A 首 prev 应为 Genesis, got %s", firstPrevA)
@@ -142,7 +147,8 @@ func TestVerifyChain_WithPrunedLedger_PassesAfterMiddleArchiveDeleted(t *testing
 	if err := os.Remove(segA); err != nil {
 		t.Fatal(err)
 	}
-	// 构造 ledger:记录被删前缀的段骨 + 锚点(AnchorPrev = 段 A 末 = 段 B 首 prev)。
+	// Build the ledger: the pruned prefix's segment bones plus the anchor
+	// (AnchorPrev = segment A's last = segment B's first prev).
 	rec := PruneRecord{
 		Pruned: []PrunedSegment{{
 			File:          filepath.Base(segA),
@@ -168,13 +174,15 @@ func TestVerifyChain_WithPrunedLedger_PassesAfterMiddleArchiveDeleted(t *testing
 	if err != nil {
 		t.Fatalf("VerifyChain: %v", err)
 	}
-	// 段 A(3)被 ledger 骨架承担,段 B(2) + 活跃(1) 实算 = 3。
+	// Segment A (3) is carried by the ledger skeleton, so segment B (2) + active
+	// (1) are counted for real = 3.
 	if n != 3 {
 		t.Fatalf("want 3 (实算), got %d", n)
 	}
 }
 
-// TestVerifyChain_NoArchiveNoLedger_EqualsVerify 退化路径:无归档无 ledger → 走单文件 Verify。
+// TestVerifyChain_NoArchiveNoLedger_EqualsVerify is the degenerate path: no
+// archive and no ledger → the single-file Verify runs.
 func TestVerifyChain_NoArchiveNoLedger_EqualsVerify(t *testing.T) {
 	dir := t.TempDir()
 	active := filepath.Join(dir, "audit.jsonl")
@@ -192,7 +200,8 @@ func TestVerifyChain_NoArchiveNoLedger_EqualsVerify(t *testing.T) {
 	}
 }
 
-// TestVerifyChain_MiddleArchiveDeleted_NoLedger_Errors 删中间段、无 ledger → 链断裂。
+// TestVerifyChain_MiddleArchiveDeleted_NoLedger_Errors deletes a middle
+// segment with no ledger → chain break.
 func TestVerifyChain_MiddleArchiveDeleted_NoLedger_Errors(t *testing.T) {
 	dir := t.TempDir()
 	active := filepath.Join(dir, "audit.jsonl")
@@ -206,7 +215,7 @@ func TestVerifyChain_MiddleArchiveDeleted_NoLedger_Errors(t *testing.T) {
 	}
 	manualRotateForTest(t, active, archiveDir, "audit.jsonl.20260102T000000.000000Z")
 	LogAudit(Entry{Tool: "t", LogPath: active})
-	// 删中间段
+	// Delete the middle segment.
 	entries, _ := os.ReadDir(archiveDir)
 	for _, e := range entries {
 		if e.Name() == "audit.jsonl.20260101T000000.000000Z.jsonl" {
@@ -219,7 +228,8 @@ func TestVerifyChain_MiddleArchiveDeleted_NoLedger_Errors(t *testing.T) {
 	}
 }
 
-// TestVerifyChain_HeadArchiveDeleted_NoLedger_Errors 删最老段、无 ledger → 起点非创世即断。
+// TestVerifyChain_HeadArchiveDeleted_NoLedger_Errors deletes the oldest segment
+// with no ledger → the start is no longer genesis, so the chain breaks.
 func TestVerifyChain_HeadArchiveDeleted_NoLedger_Errors(t *testing.T) {
 	dir := t.TempDir()
 	active := filepath.Join(dir, "audit.jsonl")
@@ -232,7 +242,7 @@ func TestVerifyChain_HeadArchiveDeleted_NoLedger_Errors(t *testing.T) {
 		LogAudit(Entry{Tool: "t", LogPath: active})
 	}
 	manualRotateForTest(t, active, archiveDir, "audit.jsonl.20260102T000000.000000Z")
-	// 删最老段
+	// Delete the oldest segment.
 	os.Remove(filepath.Join(archiveDir, "audit.jsonl.20260101T000000.000000Z.jsonl"))
 	_, err := VerifyChain(active, archiveDir)
 	if err == nil {
@@ -240,7 +250,8 @@ func TestVerifyChain_HeadArchiveDeleted_NoLedger_Errors(t *testing.T) {
 	}
 }
 
-// TestVerifyChain_LedgerTampered_Errors 篡改 ledger AnchorPrev → seedFromPrune 拒。
+// TestVerifyChain_LedgerTampered_Errors tampers with the ledger's AnchorPrev →
+// seedFromPrune rejects it.
 func TestVerifyChain_LedgerTampered_Errors(t *testing.T) {
 	dir := t.TempDir()
 	active := filepath.Join(dir, "audit.jsonl")
@@ -252,7 +263,7 @@ func TestVerifyChain_LedgerTampered_Errors(t *testing.T) {
 	manualRotateForTest(t, active, archiveDir, "audit.jsonl.20260101T000000.000000Z")
 	firstPrevA, lastA, lastNonTxA, entriesA := scanSegmentFile(t, segA)
 	os.Remove(segA)
-	// AnchorPrev 故意写成错误值
+	// AnchorPrev is deliberately written as a wrong value.
 	rec := PruneRecord{
 		Pruned:        []PrunedSegment{{File: filepath.Base(segA), FirstPrevHash: firstPrevA, LastEntryHash: lastA, LastNonTxHash: lastNonTxA, Entries: entriesA}},
 		AnchorPrev:    "deadbeef" + lastA[8:],

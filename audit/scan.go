@@ -1,18 +1,20 @@
 package audit
 
-// scan.go —— JSON 标量词法层(字符串/数字), 与 parse.go 的结构层分离。
+// scan.go — JSON scalar lexing layer (strings/numbers), separate from
+// parse.go's structure layer.
 
 import (
 	"strconv"
 	"strings"
 )
 
-// parseString 解析 JSON 字符串, 把转义序列解码进 Go 字符串。
+// parseString parses a JSON string and decodes its escapes into a Go string.
 //
-// 代理码点约定(Go 无法用合法 UTF-8 承载 U+D800-U+DFFF):
-//   - 合法代理对 \uDXXX\uDEXXX → 合并标量 → 标准 UTF-8;
-//   - 落单代理 → 手写 CESU-8 三字节(ED A0-BF 80-BF), 由 encode.go 的自定义
-//     解码路径识别并原样还原为 \udXXX, 保证字节级往返。
+// Surrogate code point convention (Go cannot carry U+D800-U+DFFF in valid UTF-8):
+//   - a valid surrogate pair \uDXXX\uDEXXX → combined scalar → standard UTF-8;
+//   - an unpaired surrogate → hand-written CESU-8 three bytes (ED A0-BF 80-BF),
+//     recognized by encode.go's custom decode path and restored verbatim as
+//     \udXXX, guaranteeing a byte-level round trip.
 func (p *parser) parseString() (string, error) {
 	p.pos++
 	var b strings.Builder
@@ -66,8 +68,10 @@ func (p *parser) parseString() (string, error) {
 					return "", p.errorf("落单低代理")
 				}
 				if utf16IsHighSurrogate(r) {
-					// 高代理: 尝试消费紧跟的 \uDCXX 低代理并合并为标量码点;
-					// 前视失败则把落单高代理按 CESU-8 存储(encode.go 原样还原)。
+					// High surrogate: try to consume the immediately following
+					// \uDCXX low surrogate and combine into a scalar code point;
+					// if the lookahead fails, store the unpaired high surrogate as
+					// CESU-8 (encode.go restores it verbatim).
 					if next, ok := p.consumeSurrogatePair(); ok {
 						scalar := 0x10000 + ((r - 0xD800) << 10) + (next - 0xDC00)
 						b.WriteRune(scalar)
@@ -81,7 +85,7 @@ func (p *parser) parseString() (string, error) {
 				return "", p.errorf("未知转义 \\%c", e)
 			}
 		case c < 0x20:
-			// Python strict 模式拒绝裸控制字符
+			// Python strict mode rejects bare control characters
 			return "", p.errorf("字符串含裸控制字符")
 		default:
 			b.WriteByte(c)
@@ -90,7 +94,8 @@ func (p *parser) parseString() (string, error) {
 	}
 }
 
-// parseHex4 读取当前 \u 后的 4 个十六进制位并返回码点。
+// parseHex4 reads the 4 hex digits after the current \u and returns the code
+// point.
 func (p *parser) parseHex4() (rune, error) {
 	if p.pos+4 > len(p.src) {
 		return 0, p.errorf("\\u 截断")
@@ -103,8 +108,10 @@ func (p *parser) parseHex4() (rune, error) {
 	return rune(v), nil
 }
 
-// consumeSurrogatePair 尝试消费紧跟高代理之后的 \uDCXX 低代理转义。
-// 成功时游标前移并返回低代理码点; 源串中不存在配对时不移动游标返回 false。
+// consumeSurrogatePair tries to consume the \uDCXX low-surrogate escape that
+// immediately follows a high surrogate. On success it advances pos and returns
+// the low-surrogate code point; when no pair exists it leaves pos unchanged and
+// returns false.
 func (p *parser) consumeSurrogatePair() (rune, bool) {
 	if p.pos+6 > len(p.src) || p.src[p.pos] != '\\' || p.src[p.pos+1] != 'u' {
 		return 0, false
@@ -120,14 +127,16 @@ func (p *parser) consumeSurrogatePair() (rune, bool) {
 func utf16IsHighSurrogate(r rune) bool { return r >= 0xD800 && r <= 0xDBFF }
 func utf16IsLowSurrogate(r rune) bool  { return r >= 0xDC00 && r <= 0xDFFF }
 
-// writeCESUSurrogate 把落单代理码点按 CESU-8(三字节约定)写入 builder。
+// writeCESUSurrogate writes an unpaired surrogate code point into b as CESU-8
+// (the three-byte convention).
 func writeCESUSurrogate(b *strings.Builder, r rune) {
 	b.WriteByte(0xE0 | byte(r>>12))
 	b.WriteByte(0x80 | byte((r>>6)&0x3F))
 	b.WriteByte(0x80 | byte(r&0x3F))
 }
 
-// parseNumber 按 JSON 数字文法扫描 token 并做 Python 风格规范化。
+// parseNumber scans the token per the JSON number grammar and canonicalizes it
+// Python-style.
 func (p *parser) parseNumber() (*Value, error) {
 	start := p.pos
 	if p.pos < len(p.src) && p.src[p.pos] == '-' {
@@ -137,8 +146,10 @@ func (p *parser) parseNumber() (*Value, error) {
 	for p.pos < len(p.src) && p.src[p.pos] >= '0' && p.src[p.pos] <= '9' {
 		p.pos++
 		digits++
-		// Python 数字文法 (?:0|[1-9]\d*): "0" 后不允许再跟数字("01" 只消费 "0",
-		// 尾随 "1" 由顶层的尾随内容检查报错, 与 Python 的 Extra data 同构)。
+		// Python number grammar (?:0|[1-9]\d*): a "0" may not be followed by
+		// more digits ("01" consumes only "0"; the trailing "1" is reported by
+		// the top-level trailing-content check, isomorphic to Python's Extra
+		// data).
 		if digits == 1 && p.src[p.pos-1] == '0' {
 			break
 		}
@@ -179,12 +190,14 @@ func (p *parser) parseNumber() (*Value, error) {
 	}
 	tok := p.src[start:p.pos]
 	if !isFloat {
-		// 整数路径: 规范化以复刻 Python "-0" → 0 → "0" 的行为;
-		// 超出 int64 的大整数 Python 原样输出十进制, 保留 token 即字节一致。
+		// Integer path: canonicalize to reproduce Python's "-0" → 0 → "0"
+		// behavior; for big integers beyond int64 Python prints the decimal
+		// as-is, so keeping the token is byte-identical.
 		if n, err := strconv.ParseInt(tok, 10, 64); err == nil {
 			tok = strconv.FormatInt(n, 10)
 		}
 	}
-	// 浮点: 保留原始 token(Python 端 repr 重排超出任务范围; 测试约定避免浮点)
+	// Float: keep the original token (Python-side repr reordering is not
+	// reproduced; tests avoid floats)
 	return &Value{kind: kindNumber, text: tok}, nil
 }

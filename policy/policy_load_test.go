@@ -18,7 +18,8 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/policy"
 )
 
-// TestLoad_Happy 证明合法策略逐字段透传(而非偷偷回退 Default)。
+// TestLoad_Happy proves a valid policy passes through field by field (and does
+// not secretly fall back to Default).
 func TestLoad_Happy(t *testing.T) {
 	p, err := policy.Load(testdataPath(t, "valid.toml"))
 	if err != nil {
@@ -66,7 +67,8 @@ func TestLoad_Happy(t *testing.T) {
 	}
 }
 
-// TestLoad_CorruptTOML 锁定损坏语法 → 报错(服务器据此拒绝启动)。
+// TestLoad_CorruptTOML pins that damaged syntax → error (the server refuses to
+// start on it).
 func TestLoad_CorruptTOML(t *testing.T) {
 	_, err := policy.Load(testdataPath(t, "corrupt.toml"))
 	if err == nil {
@@ -77,7 +79,7 @@ func TestLoad_CorruptTOML(t *testing.T) {
 	}
 }
 
-// TestLoad_MissingFields 锁定缺字段 → 报错且逐项点名。
+// TestLoad_MissingFields pins that a missing field → error naming each one.
 func TestLoad_MissingFields(t *testing.T) {
 	_, err := policy.Load(testdataPath(t, "missing_field.toml"))
 	if err == nil {
@@ -90,7 +92,8 @@ func TestLoad_MissingFields(t *testing.T) {
 	}
 }
 
-// TestLoad_UnknownKey 锁定未知键 → 拒绝(拼写错误不得静默通过)。
+// TestLoad_UnknownKey pins that an unknown key → rejected (a typo must not
+// pass silently).
 func TestLoad_UnknownKey(t *testing.T) {
 	_, err := policy.Load(testdataPath(t, "unknown_key.toml"))
 	if err == nil {
@@ -103,8 +106,9 @@ func TestLoad_UnknownKey(t *testing.T) {
 	}
 }
 
-// TestLoad_ExplicitMissingFile 证明显式路径不存在如实报 IO 错误,
-// 且**不是** ErrNotFound(显式指向不得被静默降级为 Default)。
+// TestLoad_ExplicitMissingFile proves a non-existent explicit path reports the
+// IO error truthfully and is **not** ErrNotFound (an explicit pointer must not
+// be silently degraded to Default).
 func TestLoad_ExplicitMissingFile(t *testing.T) {
 	_, err := policy.Load(filepath.Join(t.TempDir(), "nope.toml"))
 	if err == nil {
@@ -118,15 +122,16 @@ func TestLoad_ExplicitMissingFile(t *testing.T) {
 	}
 }
 
-// TestLoadOrDefault_MissingFailClosed 锁定缺失语义:三处候选全缺失 →
-// 默认 fail-closed 报错(服务器拒绝启动);仅 DAEDALUS_POLICY_MODE=development
-// 显式 opt-in 才回退 Default();而 Load("") 同场景返回 ErrNotFound 哨兵。
+// TestLoadOrDefault_MissingFailClosed pins the missing semantic: all three
+// candidates absent → fail-closed error by default (the server refuses to
+// start); only an explicit DAEDALUS_POLICY_MODE=development opt-in falls back
+// to Default(); Load("") in the same scenario returns the ErrNotFound sentinel.
 func TestLoadOrDefault_MissingFailClosed(t *testing.T) {
 	if _, err := os.Stat(policy.ProductionPath); err == nil {
 		t.Skipf("本机存在 %s,跳过缺失演练", policy.ProductionPath)
 	}
 	t.Setenv(policy.EnvPolicyPath, "")
-	t.Chdir(t.TempDir()) // 空目录上溯不可能命中仓库回溯路径。
+	t.Chdir(t.TempDir()) // walking up from an empty directory cannot hit the repo backtrack paths
 
 	if _, err := policy.Load(""); !errors.Is(err, policy.ErrNotFound) {
 		t.Fatalf("Load 全缺失应返回 ErrNotFound, got %v", err)
@@ -142,9 +147,11 @@ func TestLoadOrDefault_MissingFailClosed(t *testing.T) {
 	assertPolicyEqual(t, p, policy.Default(), "LoadOrDefault vs Default()")
 }
 
-// TestPolicy_LoadDisabledSentinel:disabled 哨兵(首行 "# daedalus:disabled\n")
-// 应被 Load 检测为 ErrDisabled,与"缺失"(ErrNotFound)/"损坏"严格区分。
-// 调用方 fail-closed 拒启,且不经过 DAEDALUS_POLICY_MODE=development 的回退。
+// TestPolicy_LoadDisabledSentinel: the disabled sentinel (first line
+// "# daedalus:disabled\n") must be detected by Load as ErrDisabled, strictly
+// distinct from "missing" (ErrNotFound) and "damaged".
+// Callers refuse to start fail-closed, and it does not take the
+// DAEDALUS_POLICY_MODE=development fallback.
 func TestPolicy_LoadDisabledSentinel(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "policy.toml")
@@ -159,15 +166,17 @@ func TestPolicy_LoadDisabledSentinel(t *testing.T) {
 	if !errors.Is(err, policy.ErrDisabled) {
 		t.Errorf("err 应为 ErrDisabled,got %v", err)
 	}
-	// 重要:不与 ErrNotFound 混(否则 dev opt-in 路径会回退 Default(),破坏 kill switch 语义)
+	// Important: never conflated with ErrNotFound (otherwise the dev opt-in path
+	// would fall back to Default() and break the kill switch semantics)
 	if errors.Is(err, policy.ErrNotFound) {
 		t.Errorf("ErrDisabled 不应被识别为 ErrNotFound,got %v", err)
 	}
 }
 
-// TestPolicy_LoadDisabledSentinel_NotFirstLine:哨兵若在非首行(前面有注释/空行)
-// 不应触发 ErrDisabled——只有首行严格匹配才生效。
-// 防止"包装过的哨兵"绕过 kill switch 检测。
+// TestPolicy_LoadDisabledSentinel_NotFirstLine: a sentinel on a non-first line
+// (preceded by a comment or blank line) must not trigger ErrDisabled — only a
+// strict first-line match counts.
+// Prevents a "wrapped sentinel" from bypassing the kill switch detection.
 func TestPolicy_LoadDisabledSentinel_NotFirstLine(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "policy.toml")
@@ -176,8 +185,8 @@ func TestPolicy_LoadDisabledSentinel_NotFirstLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := policy.Load(p)
-	// 期望:不识别为 disabled(走 TOML 解析);enabled_kinds=[] 会触发 fail-closed 但
-	// err 不是 ErrDisabled。
+	// Expected: not recognized as disabled (TOML parsing runs); enabled_kinds=[]
+	// triggers fail-closed, but err is not ErrDisabled.
 	if errors.Is(err, policy.ErrDisabled) {
 		t.Errorf("非首行哨兵不应触发 ErrDisabled,got %v", err)
 	}

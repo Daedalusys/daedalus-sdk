@@ -7,14 +7,16 @@ import (
 	"time"
 )
 
-// ---- 以下期望值全部取自本机真实 CPython 3.9 json.dumps 输出(与金样同一环境),
-// 属"规范示例"而非金样向量; 金样的字节级断言在 golden_test.go 中重放。 ----
+// ---- The expected values below all come from real CPython 3.9 json.dumps
+// output on this machine (the same environment as the golden sample); they are
+// "specification examples", not golden vectors. The byte-level golden
+// assertions are replayed in golden_test.go. ----
 
 func TestArgsString_MatchesPythonDumps(t *testing.T) {
 	cases := []struct {
 		name  string
-		input string // --args 原始文本
-		want  string // Python compute_entry_hash 使用的 args_str
+		input string // raw --args text
+		want  string // args_str used by Python's compute_entry_hash
 	}{
 		{"嵌套排序", `{"b": {"z":1,"a":[1,2]}, "A":"x"}`, `{"A":"x","b":{"a":[1,2],"z":1}}`},
 		{"CJK", `{"文件": "测试", "路径": "/home/用户"}`,
@@ -46,7 +48,7 @@ func TestArgsString_MatchesPythonDumps(t *testing.T) {
 }
 
 func TestArgsString_RawStringPassthrough(t *testing.T) {
-	// args 为 str 时直接原文参与哈希(无引号无转义)。
+	// A str args joins the hash as its raw text (no quotes, no escaping).
 	v := NewString("not valid json { at all")
 	if got := v.ArgsString(); got != "not valid json { at all" {
 		t.Fatalf("原始字符串 args_str = %q, 期望原文直传", got)
@@ -54,7 +56,8 @@ func TestArgsString_RawStringPassthrough(t *testing.T) {
 }
 
 func TestLineMode_MatchesPythonDumpsDefaultSeparators(t *testing.T) {
-	// json.dumps(record, sort_keys=True): 默认分隔符 ", " 与 ": ", 嵌套同样生效。
+	// json.dumps(record, sort_keys=True): the default separators ", " and ": "
+	// apply to nested values as well.
 	v, err := ParseValue(`{"z": 1, "args": {"b": 2, "a": 1}}`)
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +70,8 @@ func TestLineMode_MatchesPythonDumpsDefaultSeparators(t *testing.T) {
 }
 
 func TestStdoutMode_MatchesPythonIndent2(t *testing.T) {
-	// json.dumps(record, indent=2): 不排序、空对象单行、数组逐元素换行缩进。
+	// json.dumps(record, indent=2): unsorted, empty objects stay on one line,
+	// arrays break per element with indentation.
 	v, err := ParseValue(`{"timestamp": "T", "tool": "x", "args": {"b": 1, "a": {}, "c": [1, 2]}}`)
 	if err != nil {
 		t.Fatal(err)
@@ -94,14 +98,14 @@ func TestStdoutMode_MatchesPythonIndent2(t *testing.T) {
 
 func TestParserRejectsMalformed(t *testing.T) {
 	bad := []string{
-		`{"a": 1,}`,         // 尾逗号
-		`{'a': 1}`,          // 单引号
-		`{"a": 1} trailing`, // 尾随内容
-		`[1, `,              // 未闭合
-		`{"a" 1}`,           // 缺冒号
-		`tru`,               // 字面量残缺
-		`01`,                // 前导零(Python 拒绝)
-		`1.`,                // 小数点尾随
+		`{"a": 1,}`,         // trailing comma
+		`{'a': 1}`,          // single quotes
+		`{"a": 1} trailing`, // trailing content
+		`[1, `,              // unclosed
+		`{"a" 1}`,           // missing colon
+		`tru`,               // truncated literal
+		`01`,                // leading zero (rejected by Python)
+		`1.`,                // trailing decimal point
 	}
 	for _, s := range bad {
 		if _, err := ParseValue(s); !errors.Is(err, ErrInvalidJSON) {
@@ -111,7 +115,9 @@ func TestParserRejectsMalformed(t *testing.T) {
 }
 
 func TestParserAcceptsPythonCompatible(t *testing.T) {
-	// 前后空白 / 转义 / 大整数保真(Python int 任意精度, 十进制直传字节一致)。
+	// Surrounding whitespace / escapes / big integers stay faithful (Python
+	// ints have arbitrary precision, so the decimal text passes through
+	// byte-identically).
 	for _, s := range []string{" \t{} ", `{"a":"é😀"}`, `123456789012345678901234567890`} {
 		if _, err := ParseValue(s); err != nil {
 			t.Errorf("ParseValue(%q) 失败: %v", s, err)
@@ -127,7 +133,7 @@ func TestParserAcceptsPythonCompatible(t *testing.T) {
 }
 
 func TestDeepNestingRoundTrip(t *testing.T) {
-	// 对抗性: 50 层嵌套 + 落单代理往返。
+	// Adversarial: 50 levels of nesting + a lone surrogate round trip.
 	depth := 50
 	var input strings.Builder
 	for i := 0; i < depth; i++ {
@@ -143,7 +149,8 @@ func TestDeepNestingRoundTrip(t *testing.T) {
 	if got := encodeValue(v, modeCompact).String(); got != wantDeep {
 		t.Fatalf("深嵌套紧凑序列化不符:\n got=%s\nwant=%s", got, wantDeep)
 	}
-	// 嵌套超过上限按解析失败处理(CLI 回退原始字符串, 与 Python RecursionError 同构)
+	// Nesting beyond the cap is treated as a parse failure (the CLI falls back
+	// to the raw string, isomorphic to Python's RecursionError)
 	tooDeep := strings.Repeat(`{"l": `, maxNestDepth+5) + `"x"` + strings.Repeat("}", maxNestDepth+5)
 	if _, err := ParseValue(tooDeep); !errors.Is(err, ErrInvalidJSON) {
 		t.Fatalf("超深嵌套应报 ErrInvalidJSON, 实得 %v", err)
@@ -151,7 +158,8 @@ func TestDeepNestingRoundTrip(t *testing.T) {
 }
 
 func TestLoneSurrogateRoundTrip(t *testing.T) {
-	// 落单代理 \ud800 无法以合法 UTF-8 承载 → CESU-8 约定存储, 序列化原样还原。
+	// A lone surrogate \ud800 cannot be carried in valid UTF-8 → stored under
+	// the CESU-8 convention and restored verbatim on serialization.
 	v, err := ParseValue(`{"a": "\ud800x"}`)
 	if err != nil {
 		t.Fatalf("落单代理解析失败: %v", err)
@@ -165,7 +173,8 @@ func TestLoneSurrogateRoundTrip(t *testing.T) {
 }
 
 func TestFormatTimestamp_QuirkParity(t *testing.T) {
-	// datetime.isoformat(): 微秒==0 省略整个小数秒段; 否则恒 6 位; 后缀 +00:00。
+	// datetime.isoformat(): microseconds == 0 omits the whole fractional-seconds
+	// part; otherwise always 6 digits; suffix +00:00.
 	if got := FormatTimestamp(time.Date(2026, 8, 28, 1, 2, 3, 0, time.UTC)); got != "2026-08-28T01:02:03+00:00" {
 		t.Fatalf("零微秒 = %q", got)
 	}
@@ -181,9 +190,10 @@ func TestFormatTimestamp_QuirkParity(t *testing.T) {
 }
 
 func TestComputeEntryHash_PayloadConcatOrder(t *testing.T) {
-	// 与 Python 集成测试三方一致的独立公式。
+	// An independent formula, consistent with the Python integration test.
 	h := ComputeEntryHash("TS", "id", "tool", "{}", "success", GenesisHash)
-	// sha256("TSidtool{}success" + "0"*64) 的期望值由独立重算得出:
+	// The expected value of sha256("TSidtool{}success" + "0"*64) comes from an
+	// independent recomputation:
 	want := sha256Hex(t, "TSidtool{}success"+GenesisHash)
 	if h != want {
 		t.Fatalf("哈希不符: %q vs %q", h, want)

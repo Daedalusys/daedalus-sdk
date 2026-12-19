@@ -8,23 +8,25 @@ import (
 	"strings"
 )
 
-// requiredFields 是一条合法记录必须包含且必须为字符串的字段
-// (args 单独处理: 任意 JSON 类型均合法)。
+// requiredFields are the fields a valid record must contain and must carry as
+// strings (args is handled separately: any JSON type is valid).
 var requiredFields = []string{
 	"timestamp", "identity", "tool", "policy_version",
 	"outcome", "prev_hash", "entry_hash",
 }
 
-// segSeg 是一个段(单文件或归档段)的统计与边界哈希。
+// segSeg holds the stats and boundary hashes of one segment (single file or
+// archive segment).
 type segSeg struct {
-	FirstPrev string // 首条记录的 prev_hash(空段为 "")
-	Last      string // 末条记录的 entry_hash(空段为 "")
-	LastNonTx string // 末条非 tx 记录的 entry_hash(无则 "")
+	FirstPrev string // prev_hash of the first record ("" for an empty segment)
+	Last      string // entry_hash of the last record ("" for an empty segment)
+	LastNonTx string // entry_hash of the last non-tx record ("" if none)
 	Entries   int
 }
 
-// verifier 是跨段共享的单趟哈希链状态机。prev / lastNonTxHash / inTx / seen
-// 四个遍历器在段间延续,使"活跃文件 + 归档段"能作为一个连续链 replay。
+// verifier is the single-pass hash-chain state machine shared across segments.
+// The four walkers prev / lastNonTxHash / inTx / seen carry over between
+// segments so "active file + archive segments" replay as one continuous chain.
 type verifier struct {
 	prev          string
 	lastNonTxHash string
@@ -33,7 +35,7 @@ type verifier struct {
 	count         int
 }
 
-// newVerifier 返回创世态(prev = lastNonTxHash = GenesisHash)。
+// newVerifier returns the genesis state (prev = lastNonTxHash = GenesisHash).
 func newVerifier() *verifier {
 	return &verifier{
 		prev:          GenesisHash,
@@ -43,21 +45,27 @@ func newVerifier() *verifier {
 	}
 }
 
-// feed 读整个 r(一个段),逐行校验并推进 v 的状态,返回本段统计。
+// feed reads all of r (one segment), verifies it line by line while advancing
+// v's state, and returns this segment's stats.
 //
-// 语义(比追加路径 get_last_entry_hash 更严格,这是证据层的应有姿态):
-//  1. 逐行:跳过空行;任一非空行不可解析/缺字段/字段类型错 → 报损坏;
-//  2. 每条记录的 prev_hash 必须等于 v.prev(跨段延续);
-//  3. 每条记录的 entry_hash 必须等于按 payloadFor 载荷重算的哈希(防篡改);
-//  4. 双链:in-tx 记录另走逐事务链;首见的 tx 的 tx_prev_hash 必须等于
-//     v.lastNonTxHash 快照,同事务后续记录必须等于该事务上一条 entry_hash。
+// Semantics (stricter than the append path's get_last_entry_hash, as befits the
+// evidence layer):
+//  1. per line: skip blank lines; any non-empty line that is unparseable or
+//     missing fields or has a mistyped field → report corruption;
+//  2. each record's prev_hash must equal v.prev (carried across segments);
+//  3. each record's entry_hash must equal the hash recomputed from the
+//     payloadFor payload (tamper evidence);
+//  4. dual chain: in-tx records also follow a per-tx chain; the tx_prev_hash of
+//     a tx's first sighting must equal v.lastNonTxHash's snapshot, and later
+//     records of the same tx must equal that tx's previous entry_hash.
 //
-// 行号是段内 1-based(单文件 Verify 下即文件行号);跨段调用方负责在错误里
-// 补段名。空段(无有效行)返回零值 segSeg。
+// Line numbers are 1-based within the segment (the file line number under the
+// single-file Verify); a cross-segment caller adds the segment name to errors.
+// An empty segment (no valid lines) returns the zero segSeg.
 func (v *verifier) feed(r io.Reader) (segSeg, error) {
 	var seg segSeg
 	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024) // 审计行可能含长 args, 上限 4MiB
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024) // an audit line may carry long args; cap 4 MiB
 	for lineNo := 1; sc.Scan(); lineNo++ {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -86,8 +94,10 @@ func (v *verifier) feed(r io.Reader) (segSeg, error) {
 			return seg, fmt.Errorf(
 				"audit: 第 %d 行链断裂: prev_hash=%s, 期望 %s", lineNo, fields["prev_hash"], v.prev)
 		}
-		// 哈希派发 + 记录形态回读: 非 tx 行走原 6 参常量路径(金样逐字节不变);
-		// in-tx 行走记录形态, 使 tx_id/tx_step/tx_prev_hash 参与重算(篡改可见)。
+		// Hash dispatch + record-form readback: non-tx lines take the original
+		// 6-arg constant path (golden bytes unchanged); in-tx lines take the
+		// record form so tx_id/tx_step/tx_prev_hash enter the recomputation
+		// (tampering becomes visible).
 		var rec Record
 		isTx := false
 		var recomputed string
@@ -107,7 +117,8 @@ func (v *verifier) feed(r io.Reader) (segSeg, error) {
 			return seg, fmt.Errorf(
 				"audit: 第 %d 行哈希不符: entry_hash=%s, 重算=%s", lineNo, fields["entry_hash"], recomputed)
 		}
-		// 事务链断言: 先判链, 全部通过后再统一刷新四个遍历器。
+		// Tx chain assertion: check the chain first, then refresh all four
+		// walkers together once everything passes.
 		if isTx {
 			wantTx := v.lastNonTxHash
 			if v.seen[rec.TxID] {
@@ -140,9 +151,11 @@ func (v *verifier) feed(r io.Reader) (segSeg, error) {
 	return seg, nil
 }
 
-// Verify 全链重算校验 logPath 的哈希链, 是证据边界的完整性证明入口。
-// 单文件语义: 首条有效记录的 prev_hash 必须为 GenesisHash。
-// 返回校验通过的记录条数; 任一环节失败返回带行号的 error。
+// Verify recomputes the whole hash chain of logPath; it is the integrity-proof
+// entry point of the evidence boundary.
+// Single-file semantics: the first valid record's prev_hash must be GenesisHash.
+// Returns the number of verified records; any failure returns an error carrying
+// the line number.
 func Verify(logPath string) (int, error) {
 	f, err := os.Open(logPath)
 	if err != nil {

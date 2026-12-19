@@ -7,18 +7,19 @@ import (
 	"unicode/utf8"
 )
 
-// encMode 描述一次 JSON 序列化的三个正交选项, 对应 Python json.dumps 的参数组合:
+// encMode describes the three orthogonal options of one JSON serialization,
+// matching Python json.dumps argument combinations:
 //
-//	modeCompact: json.dumps(args, sort_keys=True, separators=(",", ":"))  → 哈希 args_str
-//	modeLine:    json.dumps(record, sort_keys=True)  默认分隔符             → 日志行
-//	modeStdout:  json.dumps(record, indent=2)  保序                        → CLI 标准输出
+//	modeCompact: json.dumps(args, sort_keys=True, separators=(",", ":"))  → hash args_str
+//	modeLine:    json.dumps(record, sort_keys=True)  default separators     → log line
+//	modeStdout:  json.dumps(record, indent=2)  insertion order preserved    → CLI stdout
 //
-// 三者都隐含 ensure_ascii=True(audit-log.py 全部使用默认值)。
+// All three imply ensure_ascii=True (audit-log.py always uses the default).
 type encMode struct {
 	sortKeys bool
-	itemSep  string // 元素间分隔符(indent 模式下换行由缩进逻辑接管)
-	keySep   string // 键与值之间分隔符
-	indent   int    // <=0 表示不缩进
+	itemSep  string // separator between elements (in indent mode the newline comes from the indent logic)
+	keySep   string // separator between key and value
+	indent   int    // <=0 means no indentation
 }
 
 var (
@@ -27,17 +28,20 @@ var (
 	modeStdout  = encMode{sortKeys: false, itemSep: ",", keySep: ": ", indent: 2}
 )
 
-// lowerHex 复用标准库小写十六进制编码, 复刻 Python "%04x" 输出。
+// lowerHex reuses the standard library's lowercase hex encoding, reproducing
+// Python "%04x" output.
 var lowerHex = hex.EncodeToString
 
-// encodeValue 便捷入口: 以指定模式序列化 v 并返回文本缓冲。
+// encodeValue is the convenience entry: serialize v in the given mode and
+// return the text buffer.
 func encodeValue(v *Value, m encMode) *bytes.Buffer {
 	buf := &bytes.Buffer{}
 	writeValue(buf, v, m, 0)
 	return buf
 }
 
-// encodeValue 把 v 序列化为 Python json.dumps 语义的 JSON 文本, 写入 buf。
+// writeValue serializes v into buf as JSON text with Python json.dumps
+// semantics.
 func writeValue(buf *bytes.Buffer, v *Value, m encMode, depth int) {
 	switch v.kind {
 	case kindNull:
@@ -62,7 +66,8 @@ func writeValue(buf *bytes.Buffer, v *Value, m encMode, depth int) {
 	case kindObject:
 		members := v.members
 		if m.sortKeys {
-			// UTF-8 字节序 == Unicode 码点序, 与 Python sorted() 的 str 比较一致
+			// UTF-8 byte order == Unicode code point order, matching Python
+			// sorted()'s str comparison
 			members = slices.Clone(v.members)
 			slices.SortStableFunc(members, func(a, b Member) int {
 				return bytes.Compare([]byte(a.Key), []byte(b.Key))
@@ -79,8 +84,10 @@ func writeValue(buf *bytes.Buffer, v *Value, m encMode, depth int) {
 	}
 }
 
-// writeElementSep 输出第 i(>0) 个元素前的分隔符, indent 模式追转换行+缩进。
-// Python 细节: indent 模式下 item 分隔符为 "," (默认 ", " 的尾空白被剥离)。
+// writeElementSep emits the separator before element i (>0); in indent mode it
+// appends a newline plus indentation.
+// Python detail: in indent mode the item separator is "," (the trailing space
+// of the default ", " is stripped).
 func writeElementSep(buf *bytes.Buffer, m encMode, depth, i int) {
 	if i > 0 {
 		buf.WriteString(m.itemSep)
@@ -91,7 +98,8 @@ func writeElementSep(buf *bytes.Buffer, m encMode, depth, i int) {
 	}
 }
 
-// writeContainerClose 输出容器收尾。Python 细节: 空容器恒 "{}"/"[]", 不跨行。
+// writeContainerClose emits the container close. Python detail: empty
+// containers are always "{}"/"[]", never split across lines.
 func writeContainerClose(buf *bytes.Buffer, m encMode, depth, n int, closeByte byte) {
 	if n > 0 && m.indent > 0 {
 		buf.WriteByte('\n')
@@ -100,15 +108,19 @@ func writeContainerClose(buf *bytes.Buffer, m encMode, depth, n int, closeByte b
 	buf.WriteByte(closeByte)
 }
 
-// writeEscapedString 复刻 CPython c_encode_basestring_ascii(ensure_ascii=True):
+// writeEscapedString reproduces CPython c_encode_basestring_ascii(ensure_ascii=True):
 //
 //   - '"' → \" , '\\' → \\ ;
-//   - 0x08/0x09/0x0a/0x0c/0x0d → \b \t \n \f \r ; 其余 <0x20 及 0x7f → \u00xx;
-//   - 0x20..0x7e 原样输出: `<>&` 与 `/` 不转义(Go encoding/json 会转义 `<>&` → 断链, 故必须手写);
-//   - >0x7e 一律 \uXXXX 小写十六进制; BMP 外码点拆 UTF-16 代理对两个 \uXXXX;
-//   - CESU-8 落单代理(见 parse.go)还原为对应 \udXXX;
-//   - 非法 UTF-8 字节按 surrogateescape 约定输出 \udcXX——与 Python 侧
-//     argv 解码(str.from_entries surrogateescape)后的 dumps 结果字节一致。
+//   - 0x08/0x09/0x0a/0x0c/0x0d → \b \t \n \f \r ; other <0x20 and 0x7f → \u00xx;
+//   - 0x20..0x7e are emitted verbatim: `<>&` and `/` are not escaped (Go's
+//     encoding/json escapes `<>&` and would break the hash chain, hence the
+//     hand-written encoder);
+//   - >0x7e always becomes \uXXXX in lowercase hex; code points outside the BMP
+//     split into a UTF-16 surrogate pair of two \uXXXX;
+//   - CESU-8 unpaired surrogates (see parse.go) restore to the matching \udXXX;
+//   - invalid UTF-8 bytes emit \udcXX under the surrogateescape convention —
+//     byte-identical to Python's dumps of argv decoded with
+//     str.from_entries surrogateescape.
 func writeEscapedString(buf *bytes.Buffer, s string) {
 	buf.WriteByte('"')
 	for i := 0; i < len(s); {
@@ -172,8 +184,9 @@ func writeU16(buf *bytes.Buffer, cp rune) {
 	buf.WriteString(lowerHex([]byte{byte(cp >> 8), byte(cp & 0xFF)}))
 }
 
-// isCESUSurrogateAt 报告 s[i:i+3] 是否为 U+D800..U+DFFF 的 CESU-8 编码
-// (首字节 0xED + 第二字节 0xA0..0xBF——合法 UTF-8 解码器会拒绝该序列, 可安全判别)。
+// isCESUSurrogateAt reports whether s[i:i+3] is the CESU-8 encoding of a
+// U+D800..U+DFFF surrogate (lead byte 0xED + second byte 0xA0..0xBF — a
+// compliant UTF-8 decoder rejects that sequence, so the check is unambiguous).
 func isCESUSurrogateAt(s string, i int) bool {
 	return i+2 < len(s) && s[i] == 0xED && s[i+1] >= 0xA0 && s[i+1] <= 0xBF &&
 		s[i+2] >= 0x80 && s[i+2] <= 0xBF

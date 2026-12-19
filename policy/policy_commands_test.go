@@ -11,8 +11,9 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/policy"
 )
 
-// TestAllowedCommands_Replace 锁定 REPLACE 语义:env 非空时整体替换
-// (逗号分隔、trim、丢空项),绝不与策略白名单取并集。
+// TestAllowedCommands_Replace pins REPLACE semantics: a non-empty env replaces
+// the allowlist wholesale (comma-separated, trimmed, empty items dropped) and
+// never unions with the policy allowlist.
 func TestAllowedCommands_Replace(t *testing.T) {
 	p := policy.Default()
 
@@ -30,12 +31,14 @@ func TestAllowedCommands_Replace(t *testing.T) {
 		t.Error("cat 仍在(并集回归)")
 	}
 
-	// env 全空项 → 空集合(fail-closed,与 ResolveAllowCommands 现状一致)。
+	// env with only empty items → empty set (fail-closed, matching
+	// ResolveAllowCommands' current behavior).
 	if got := policy.AllowedCommands(p, ", ,"); len(got) != 0 {
 		t.Errorf("垃圾 env 应得空集合, got %v", got)
 	}
 
-	// env 空 → 策略白名单副本;改动副本不得渗透策略本体。
+	// empty env → a copy of the policy allowlist; mutating the copy must not
+	// leak into the policy itself.
 	got = policy.AllowedCommands(p, "")
 	if len(got) != 16 {
 		t.Fatalf("无 env 时应为策略 16 项, got %d", len(got))
@@ -49,7 +52,7 @@ func TestAllowedCommands_Replace(t *testing.T) {
 	}
 }
 
-// TestAllocCommands_ReadsEnv 证明 AllocCommands = AllowedCommands ∘ env 读取。
+// TestAllocCommands_ReadsEnv proves AllocCommands = AllowedCommands ∘ env read.
 func TestAllocCommands_ReadsEnv(t *testing.T) {
 	t.Setenv(policy.EnvAllowCommands, "date")
 	got := policy.AllocCommands(policy.Default())

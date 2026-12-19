@@ -1,11 +1,14 @@
 package audit
 
-// tail.go —— 轮转播种:活跃文件为空时从 <logPath>.tail 取上一段尾哈希。
+// tail.go — rotation seeding: when the active file is empty, take the previous
+// segment's tail hash from <logPath>.tail.
 //
-// 设计动机:哈希链的 prev_hash 只在单个文件内回溯。轮转把旧文件 rename 走后,
-// 新活跃文件为空,lastEntryHash 会返回 GenesisHash,链即断。`rotate` 在把活跃
-// 文件变空之前,先把上一段尾哈希原子写入 <logPath>.tail;LogAudit 在 size==0
-// 时读它播种(见 audit.go)。路径可由 LogPath 推出,写者无需读 policy。
+// Design motivation: the hash chain's prev_hash only walks back within a single
+// file. After rotation renames the old file away, the new active file is empty
+// and lastEntryHash would return GenesisHash, breaking the chain. `rotate`
+// atomically writes the previous segment's tail hash into <logPath>.tail before
+// emptying the active file; LogAudit reads it for seeding when size==0 (see
+// audit.go). The path is derivable from LogPath, so writers need not read policy.
 
 import (
 	"encoding/hex"
@@ -13,13 +16,16 @@ import (
 	"strings"
 )
 
-// TailPath 返回活跃文件对应的 .tail 路径:与 LogPath 同目录,后缀 + ".tail"。
+// TailPath returns the .tail path for the active file: same directory as
+// LogPath, with a ".tail" suffix.
 func TailPath(logPath string) string { return logPath + ".tail" }
 
-// readChainSeed 读 <logPath>.tail 的**第一行**,返回合法的 64 字符小写十六进制
-// 哈希;文件不存在 / 内容为空 / 格式非法 → 返回 ""(调用方降级到 GenesisHash)。
+// readChainSeed reads the **first line** of <logPath>.tail and returns a valid
+// 64-character lowercase hex hash; missing file / empty content / malformed →
+// "" (the caller degrades to GenesisHash).
 //
-// 只在活跃文件 size==0 时调用,避免掩盖非空文件的尾部损坏。
+// Called only when the active file has size==0, so tail corruption in a
+// non-empty file is never masked.
 func readChainSeed(logPath string) string {
 	lines := readTailLines(logPath)
 	if len(lines) < 1 {
@@ -28,9 +34,11 @@ func readChainSeed(logPath string) string {
 	return validHash(lines[0])
 }
 
-// readLastNonTxSeed 读 <logPath>.tail 的**第二行**(上一段最后一条非 tx 记录
-// 的 entry_hash);单行旧格式/缺失/非法 → ""。供轮转后空活跃文件的 tx begin
-// 播种(tx_prev_hash 必须接上一段最后的非 tx,而非 Genesis)。
+// readLastNonTxSeed reads the **second line** of <logPath>.tail (the
+// entry_hash of the previous segment's last non-tx record); single-line old
+// format / missing / malformed → "". For tx begin seeding on an empty active
+// file after rotation (tx_prev_hash must continue the previous segment's last
+// non-tx entry, not Genesis).
 func readLastNonTxSeed(logPath string) string {
 	lines := readTailLines(logPath)
 	if len(lines) < 2 {
@@ -39,7 +47,8 @@ func readLastNonTxSeed(logPath string) string {
 	return validHash(lines[1])
 }
 
-// readTailLines 读 .tail 并按行拆(去尾部空白);读取失败 → nil。
+// readTailLines reads .tail and splits it into lines (trailing whitespace
+// trimmed); read failure → nil.
 func readTailLines(logPath string) []string {
 	data, err := os.ReadFile(TailPath(logPath))
 	if err != nil {

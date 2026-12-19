@@ -6,27 +6,35 @@ import (
 	"strings"
 )
 
-// ErrInvalidJSON 是解析失败的哨兵错误。
+// ErrInvalidJSON is the sentinel error for parse failures.
 //
-// CLI 语义与 audit-log.py 一致: --args 解析失败时按原始字符串处理,
-// 因此调用方用 errors.Is(err, ErrInvalidJSON) 判别, 而不是依赖错误文案。
+// CLI semantics match audit-log.py: a failed --args parse falls back to the raw
+// string, so callers test with errors.Is(err, ErrInvalidJSON) rather than
+// relying on the error text.
 var ErrInvalidJSON = errors.New("audit: 非法 JSON")
 
-// maxNestDepth 限制容器嵌套深度。
+// maxNestDepth caps container nesting depth.
 //
-// CPython 的 json.loads 在 ~1000 层嵌套时触发 RecursionError(被 CLI 的
-// except 捕获后退化为原始字符串); Go 没有可控的栈溢出, 这里取 1000 层封顶,
-// 超限按解析失败处理, CLI 走原始字符串回退——行为与 Python 侧同构。
+// CPython's json.loads raises RecursionError at ~1000 levels of nesting
+// (caught by the CLI's except and degraded to the raw string); Go has no
+// controllable stack overflow, so this caps at 1000 levels and treats anything
+// deeper as a parse failure, letting the CLI fall back to the raw string —
+// isomorphic to the Python side.
 const maxNestDepth = 1000
 
-// ParseValue 解析一段 JSON 文本(任意顶层值: 对象/数组/字符串/数字/布尔/null)。
+// ParseValue parses one JSON text (any top-level value: object/array/string/
+// number/boolean/null).
 //
-// 与 Python json.loads(默认 strict) 对齐的细节:
-//   - 首尾空白允许(' ' \t \n \r), 尾随内容报错;
-//   - 字符串必须双引号, 不接受 NaN/Infinity 字面量, 不接受单引号/注释;
-//   - \uXXXX 转义: 合法代理对合并编码为 UTF-8; 落单代理以 CESU-8 三字节约定
-//     存储(Go 字符串无法承载标量代理), 序列化时原样还原为 \udXXX;
-//   - 对象重复键: 后值覆盖前值且保持首次出现的插入位(Python dict 语义)。
+// Details aligned with Python json.loads (strict by default):
+//   - leading and trailing whitespace allowed (' ' \t \n \r), trailing content
+//     is an error;
+//   - strings must be double-quoted, no NaN/Infinity literals, no single quotes
+//     or comments;
+//   - \uXXXX escapes: valid surrogate pairs combine into UTF-8; unpaired
+//     surrogates are stored in the 3-byte CESU-8 convention (Go strings cannot
+//     carry scalar surrogates) and restored verbatim as \udXXX when serialized;
+//   - duplicate object keys: the later value wins and keeps the first
+//     occurrence's position (Python dict semantics).
 func ParseValue(text string) (*Value, error) {
 	p := &parser{src: text}
 	p.skipSpace()
@@ -52,7 +60,8 @@ func (p *parser) errorf(format string, args ...any) error {
 	}
 }
 
-// parseError 携带位置信息, 通过 Unwrap 挂到 ErrInvalidJSON 哨兵上。
+// parseError carries position information and chains onto the ErrInvalidJSON
+// sentinel via Unwrap.
 type parseError struct{ msg string }
 
 func (e *parseError) Error() string { return e.msg }

@@ -13,10 +13,11 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/policy"
 )
 
-// TestPolicy_Confirmation_DiskClean_DriftWithRealToml 是 confirmation + diskclean
-// 段的镜像 policy.toml 三点漂移测试:解析仓库真实 policy.toml,与 Default()
-// 逐字段一致。任何修改 policy.toml / Default() 单边的提交必须同步另一侧,
-// 否则此测试 fail-closed。
+// TestPolicy_Confirmation_DiskClean_DriftWithRealToml is the mirror
+// policy.toml three-point drift test for the confirmation + diskclean
+// sections: it parses the repo's real policy.toml and compares it field by
+// field with Default(). Any commit that edits policy.toml / Default() on one
+// side only must sync the other, otherwise this test fails closed.
 func TestPolicy_Confirmation_DiskClean_DriftWithRealToml(t *testing.T) {
 	t.Setenv(policy.EnvPolicyPath, "")
 	st, err := os.Stat(policy.ProductionPath)
@@ -46,9 +47,11 @@ func TestPolicy_Confirmation_DiskClean_DriftWithRealToml(t *testing.T) {
 	}
 }
 
-// TestPolicy_Ownership_DriftWithRealToml 是 [ownership] 段的镜像 policy.toml
-// 三点漂移测试:解析仓库真实 policy.toml,与 Default() 逐字段一致。
-// 任何修改 policy.toml / Default() 单边的提交必须同步另一侧,否则此测试 fail-closed。
+// TestPolicy_Ownership_DriftWithRealToml is the mirror policy.toml three-point
+// drift test for the [ownership] section: it parses the repo's real
+// policy.toml and compares it field by field with Default().
+// Any commit that edits policy.toml / Default() on one side only must sync the
+// other, otherwise this test fails closed.
 func TestPolicy_Ownership_DriftWithRealToml(t *testing.T) {
 	t.Setenv(policy.EnvPolicyPath, "")
 	st, err := os.Stat(policy.ProductionPath)
@@ -75,8 +78,9 @@ func TestPolicy_Ownership_DriftWithRealToml(t *testing.T) {
 	}
 }
 
-// TestPolicy_AuditStateThresholds_DriftWithRealToml 是 audit/state 阈值的
-// 镜像 policy.toml 三点漂移测试:仓库真实 policy.toml 必须与 Default() 一致。
+// TestPolicy_AuditStateThresholds_DriftWithRealToml is the mirror policy.toml
+// three-point drift test for the audit/state thresholds: the repo's real
+// policy.toml must agree with Default().
 func TestPolicy_AuditStateThresholds_DriftWithRealToml(t *testing.T) {
 	t.Setenv(policy.EnvPolicyPath, "")
 	st, err := os.Stat(policy.ProductionPath)
@@ -103,9 +107,10 @@ func TestPolicy_AuditStateThresholds_DriftWithRealToml(t *testing.T) {
 	}
 }
 
-// TestPolicy_OutputLimits_DriftWithRealToml 是两个输出上限键的三点漂移测试:
-// 仓库真实 policy.toml 必须与 Default() 逐项一致。任何修改 policy.toml /
-// Default() 单边的提交必须同步另一侧,否则此测试 fail-closed。
+// TestPolicy_OutputLimits_DriftWithRealToml is the three-point drift test for
+// the two output-limit keys: the repo's real policy.toml must agree item by
+// item with Default(). Any commit that edits policy.toml / Default() on one
+// side only must sync the other, otherwise this test fails closed.
 func TestPolicy_OutputLimits_DriftWithRealToml(t *testing.T) {
 	t.Setenv(policy.EnvPolicyPath, "")
 	st, err := os.Stat(policy.ProductionPath)

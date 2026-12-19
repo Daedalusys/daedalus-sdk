@@ -1,11 +1,14 @@
 package audit
 
-// tx_test.go —— 条件 tx 扩展:
-//   - ComputeEntryHashRecord/payloadFor 的非 tx 逐字节恒等 + in-tx 载荷扩展参与哈希;
-//   - toValue 条件发射: 金样每一行经**新 toValue 路径**重序列化仍逐字节相等;
-//   - LogAudit 写侧派发 + 篡改 tx_id 破坏全局 Verify;
-//   - lastNonTxRecord 无界回溯(尾部 ≥5 条连续 in-tx 记录, 远超旧 2 行窗口);
-//   - NewInt64 / setIfNonEmpty 单元测试。
+// tx_test.go — conditional tx extension:
+//   - ComputeEntryHashRecord/payloadFor: byte-identical for non-tx records, and
+//     the in-tx payload extension joins the hash;
+//   - toValue conditional emission: every golden line still re-serializes
+//     byte-identically through the **new toValue path**;
+//   - LogAudit write-side dispatch + tampering with tx_id breaks the global Verify;
+//   - lastNonTxRecord unbounded backtracking (tail of ≥5 consecutive in-tx
+//     records, far beyond the old 2-line window);
+//   - NewInt64 / setIfNonEmpty unit tests.
 
 import (
 	"os"
@@ -15,14 +18,16 @@ import (
 	"testing"
 )
 
-// basePayload 独立参考拼接(与 ComputeEntryHash 的 6 段序一致), 测试断言专用。
+// basePayload is an independent reference concatenation (same 6-part order as
+// ComputeEntryHash), for test assertions only.
 func basePayload(r Record) string {
 	return r.Timestamp + r.Identity + r.Tool + r.Args.ArgsString() + r.Outcome + r.PrevHash
 }
 
 func TestAudit_TxComputeEntryHashRecordNonTxParity(t *testing.T) {
-	// 非 tx 记录(TxID == ""): payloadFor 必须恰为 6 段基串,
-	// ComputeEntryHashRecord 与 6 参路径、独立 sha256Hex 三方逐字节一致。
+	// Non-tx record (TxID == ""): payloadFor must be exactly the 6-part base
+	// string, and ComputeEntryHashRecord agrees byte for byte with both the
+	// 6-arg path and the independent sha256Hex.
 	rec := Record{
 		Timestamp: "2026-08-28T01:47:02.676956+00:00", Identity: "cli",
 		Tool: "fs.read_file", Args: mustParse(t, `{"路径": "/home/x"}`),
@@ -42,8 +47,10 @@ func TestAudit_TxComputeEntryHashRecordNonTxParity(t *testing.T) {
 }
 
 func TestAudit_TxComputeEntryHashRecordPayloadExtension(t *testing.T) {
-	// in-tx 记录: 载荷在 6 段之后追加 tx_id + strconv.Itoa(tx_step) + tx_prev_hash,
-	// 三个字段各自都必须参与哈希(改任一 → 摘要变), 否则篡改检测形同虚设。
+	// In-tx record: the payload appends tx_id + strconv.Itoa(tx_step) +
+	// tx_prev_hash after the 6 parts; each of the three fields must join the
+	// hash (changing any → different digest), otherwise tamper detection is
+	// toothless.
 	rec := Record{
 		Timestamp: "2026-08-28T01:47:02.676956+00:00", Identity: "daedalus-tx",
 		Tool: "tx_begin", Args: mustParse(t, `{"adapter": "service.set"}`),
@@ -63,19 +70,20 @@ func TestAudit_TxComputeEntryHashRecordPayloadExtension(t *testing.T) {
 	if got := ComputeEntryHashRecord(tx); got == nonTx {
 		t.Fatal("in-tx 摘要与非 tx 等价记录相同 → tx 字段未参与哈希(载荷扩展失效)")
 	}
-	// step 参与哈希: step 0 与 step 1 必须产生不同摘要。
+	// step joins the hash: step 0 and step 1 must produce different digests.
 	step1 := tx
 	step1.TxStep = 1
 	if ComputeEntryHashRecord(step1) == ComputeEntryHashRecord(tx) {
 		t.Fatal("tx_step 未参与哈希: step0 与 step1 摘要相同")
 	}
-	// tx_prev_hash 参与哈希。
+	// tx_prev_hash joins the hash.
 	otherPrev := tx
 	otherPrev.TxPrevHash = strings.Repeat("f", 64)
 	if ComputeEntryHashRecord(otherPrev) == ComputeEntryHashRecord(tx) {
 		t.Fatal("tx_prev_hash 未参与哈希")
 	}
-	// strconv.Itoa 负数形态钉桩(仅保证确定性, 不代表业务语义)。
+	// Pin strconv.Itoa's negative form (determinism only, not a business
+	// semantic).
 	neg := tx
 	neg.TxStep = -1
 	if got, wantN := ComputeEntryHashRecord(neg), sha256Hex(t, basePayload(neg)+"0123456789abcdef-1"+GenesisHash); got != wantN {
@@ -84,8 +92,9 @@ func TestAudit_TxComputeEntryHashRecordPayloadExtension(t *testing.T) {
 }
 
 func TestAudit_TxGoldenToValueByteEquality(t *testing.T) {
-	// 金样字节防护门(新 toValue 路径): 每一行解析 → recordFromValue 重建 Record →
-	// rec.Line()(经 setIfNonEmpty 条件发射)必须与原文件行**逐字节相等**。
+	// Golden-bytes guard (new toValue path): each line parses → recordFromValue
+	// rebuilds the Record → rec.Line() (via setIfNonEmpty conditional emission)
+	// must be **byte-identical** to the original file line.
 	lines := readGolden(t)
 	for i, line := range lines {
 		v, err := ParseValue(line)
@@ -106,8 +115,10 @@ func TestAudit_TxGoldenToValueByteEquality(t *testing.T) {
 }
 
 func TestAudit_TxLogAuditWritesConditionalKeysAndExtendedHash(t *testing.T) {
-	// 写侧派发: 同字段内容, in-tx 条目落盘带 tx_id/tx_step/tx_prev_hash 三键、
-	// entry_hash = 独立参考实现的扩展载荷哈希; 非 tx 条目(另一文件)零新键。
+	// Write-side dispatch: with identical field content, the in-tx entry
+	// persists the three keys tx_id/tx_step/tx_prev_hash and its entry_hash is
+	// the independent reference's extended-payload hash; the non-tx entry (in
+	// another file) adds zero new keys.
 	logTx := filepath.Join(t.TempDir(), "tx.jsonl")
 	logNoTx := filepath.Join(t.TempDir(), "notx.jsonl")
 
@@ -120,7 +131,8 @@ func TestAudit_TxLogAuditWritesConditionalKeysAndExtendedHash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LogAudit(in-tx) 失败: %v", err)
 	}
-	// step 0 必须落盘(与 tx_id 空串抑制规则不同, NewInt64(0) 是 kindNumber)。
+	// step 0 must hit disk (unlike tx_id's empty-string suppression, NewInt64(0)
+	// is kindNumber).
 	v, err := ParseValue(strings.TrimSuffix(txRec.Line(), "\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -153,15 +165,17 @@ func TestAudit_TxLogAuditWritesConditionalKeysAndExtendedHash(t *testing.T) {
 }
 
 func TestAudit_TxTamperTxIDBreaksGlobalVerify(t *testing.T) {
-	// 篡改钉桩: Verify 的 :66 哈希派发使 tx_id 参与重算 → 改掉 tx_id 必断全局校验。
+	// Tamper pin: Verify's hash dispatch makes tx_id part of the recomputation →
+	// changing tx_id must break the global check.
 	p := filepath.Join(t.TempDir(), "tamper.jsonl")
 	first, err := LogAudit(Entry{Identity: "cli", Tool: "shell_exec",
 		Args: mustParse(t, `{"cmd": "df"}`), LogPath: p})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 盖章规则: tx_begin 创世 = 最近非 tx 条目 entry_hash,
-	// 而非 64 零 —— 本夹具首条非 tx 在前, 创世快照须指向 first.EntryHash。
+	// Seeding rule: tx_begin genesis = the latest non-tx entry's entry_hash,
+	// not 64 zeros — this fixture has a non-tx record first, so the genesis
+	// snapshot must point to first.EntryHash.
 	if _, err := LogAudit(Entry{Identity: "daedalus-tx", Tool: "tx_apply",
 		Args: mustParse(t, `{"step": 1}`), TxID: "aaaa1111bbbb2222", TxStep: 1,
 		TxPrevHash: first.EntryHash, LogPath: p}); err != nil {
@@ -190,20 +204,21 @@ func TestAudit_TxTamperTxIDBreaksGlobalVerify(t *testing.T) {
 }
 
 func TestValue_NewInt64(t *testing.T) {
-	// kindNumber + 规范化十进制文本(与 scan.go 解析路径的整数形态字节一致)。
+	// kindNumber + canonical decimal text (byte-identical to the integer form
+	// of scan.go's parse path).
 	for n, want := range map[int64]string{42: "42", -7: "-7", 0: "0", 1 << 40: "1099511627776"} {
 		v := NewInt64(n)
 		if v.kind != kindNumber || v.text != want {
 			t.Fatalf("NewInt64(%d) = (kind=%v, text=%q), 期望 (kindNumber, %q)", n, v.kind, v.text, want)
 		}
 	}
-	// 上线形态: 无引号整数(Python json.dumps int 一致)。
+	// Wire form: an unquoted integer (matches Python json.dumps(int)).
 	obj := NewObject()
 	obj.set("n", NewInt64(0))
 	if got := obj.ArgsString(); got != `{"n":0}` {
 		t.Fatalf("NewInt64 序列化 = %q, 期望 {\"n\":0}", got)
 	}
-	// 与解析器往返一致。
+	// Round-trips consistently with the parser.
 	parsed, err := ParseValue("12345")
 	if err != nil {
 		t.Fatal(err)
@@ -216,14 +231,14 @@ func TestValue_NewInt64(t *testing.T) {
 func TestValue_SetIfNonEmpty(t *testing.T) {
 	v := NewObject()
 	v.setIfNonEmpty("nil_key", nil)                             // val==nil → no-op
-	v.setIfNonEmpty("empty_str", NewString(""))                 // 空串 kindString → no-op
-	v.setIfNonEmpty("ok_str", NewString("deadbeef"))            // 非空 → 写入
-	v.setIfNonEmpty("zero_int", NewInt64(0))                    // kindNumber → 恒写入(无空值可抑制)
-	v.setIfNonEmpty("non_str", &Value{kind: kindBool, b: true}) // 非字符串 kind → 恒写入
+	v.setIfNonEmpty("empty_str", NewString(""))                 // empty kindString → no-op
+	v.setIfNonEmpty("ok_str", NewString("deadbeef"))            // non-empty → written
+	v.setIfNonEmpty("zero_int", NewInt64(0))                    // kindNumber → always written (no empty value to suppress)
+	v.setIfNonEmpty("non_str", &Value{kind: kindBool, b: true}) // non-string kind → always written
 	if len(v.members) != 3 {
 		t.Fatalf("no-op 规则失效, 键数 = %d, 期望 3(两个抑制键未消失): %+v", len(v.members), v.members)
 	}
-	// 原位更新语义与 set 一致(不追加重复键)。
+	// In-place update semantics match set (no duplicate key appended).
 	v.setIfNonEmpty("ok_str", NewString("cafe"))
 	if len(v.members) != 3 {
 		t.Fatalf("setIfNonEmpty 原位更新追加了重复键, 键数 = %d", len(v.members))

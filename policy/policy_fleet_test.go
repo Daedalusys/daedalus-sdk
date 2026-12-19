@@ -14,10 +14,9 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/policy"
 )
 
-// === [fleet] 风险默认值(跨机 Plan 的默认风险分类) ===
-
-// fleetBasePolicy 是最小但完整的一份合法 policy.toml 正文(只含 validate()
-// 要求的必需节),末尾留给调用方拼 [fleet] 段。
+// fleetBasePolicy is a minimal but complete valid policy.toml body (only the
+// sections validate() requires), with the tail left for the caller to append
+// the [fleet] section.
 const fleetBasePolicy = `[shell]
 allowed_commands = ["echo", "date"]
 binary_dirs = ["/usr/bin", "/bin"]
@@ -50,7 +49,8 @@ secret_sources = ["kwallet"]
 
 `
 
-// writeFleetPolicy 把 [fleet] 段拼到最小合法策略之后落盘,返回文件路径。
+// writeFleetPolicy appends the [fleet] section to the minimal valid policy,
+// writes it to disk and returns the file path.
 func writeFleetPolicy(t *testing.T, fleetSection string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -61,7 +61,7 @@ func writeFleetPolicy(t *testing.T, fleetSection string) string {
 	return p
 }
 
-// validFleetSection 是合法 [fleet] 段(正样本控制组)。
+// validFleetSection is a valid [fleet] section (the positive-sample control).
 const validFleetSection = `[fleet]
 high_risk_packages = ["kernel"]
 high_risk_path_prefixes = ["/etc"]
@@ -71,8 +71,9 @@ transient_retry_max = 3
 heartbeat_timeout_seconds = 30
 `
 
-// TestPolicy_Fleet_DefaultMatchesRealToml 钉住 [fleet] 节的三点漂移一环:
-// Default().Fleet 与仓库真实 policy.toml 的六个键逐项一致。
+// TestPolicy_Fleet_DefaultMatchesRealToml pins one link of the [fleet]
+// three-point drift chain: Default().Fleet agrees item by item with the six
+// keys of the repo's real policy.toml.
 func TestPolicy_Fleet_DefaultMatchesRealToml(t *testing.T) {
 	t.Setenv(policy.EnvPolicyPath, "")
 	st, err := os.Stat(policy.ProductionPath)
@@ -108,16 +109,17 @@ func TestPolicy_Fleet_DefaultMatchesRealToml(t *testing.T) {
 	}
 }
 
-// TestPolicy_Fleet_AcceptsValidSection 是正样本:合法 [fleet] 段必须 Load 成功
-// (避免"全拒"式的假绿)。
+// TestPolicy_Fleet_AcceptsValidSection is the positive sample: a valid
+// [fleet] section must load successfully (avoiding an "reject everything"
+// false green).
 func TestPolicy_Fleet_AcceptsValidSection(t *testing.T) {
 	if _, err := policy.Load(writeFleetPolicy(t, validFleetSection)); err != nil {
 		t.Fatalf("合法 [fleet] 段被拒: %v", err)
 	}
 }
 
-// TestPolicy_Fleet_RejectsEmptyList 证明四个列表任一为空即 fail-closed,
-// 且报错点名具体键。
+// TestPolicy_Fleet_RejectsEmptyList proves that any of the four lists being
+// empty fails closed, and that the error names the offending key.
 func TestPolicy_Fleet_RejectsEmptyList(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -158,8 +160,8 @@ func TestPolicy_Fleet_RejectsEmptyList(t *testing.T) {
 	}
 }
 
-// TestPolicy_Fleet_RejectsNonPositiveTimeouts 证明两个超时/次数必须为正,
-// 且报错点名具体键。
+// TestPolicy_Fleet_RejectsNonPositiveTimeouts proves that the two timeout /
+// count values must be positive, and that the error names the offending key.
 func TestPolicy_Fleet_RejectsNonPositiveTimeouts(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -190,8 +192,9 @@ func TestPolicy_Fleet_RejectsNonPositiveTimeouts(t *testing.T) {
 	}
 }
 
-// TestPolicy_Fleet_UnknownKeyRejected 证明 [fleet] 下的未知键被 fail-closed
-// 拦截并点名(防拼写错误成为静默的第二事实源)。
+// TestPolicy_Fleet_UnknownKeyRejected proves that an unknown key under
+// [fleet] is caught fail-closed and named (so a typo cannot become a silent
+// second source of truth).
 func TestPolicy_Fleet_UnknownKeyRejected(t *testing.T) {
 	section := validFleetSection + "bogus = 1\n"
 	_, err := policy.Load(writeFleetPolicy(t, section))

@@ -12,8 +12,6 @@ import (
 	"github.com/Daedalusys/daedalus-sdk/policy"
 )
 
-// === P4 ownership schema (core#2 B2-P3 issue) ===
-
 func TestOwnership_ParseDefault(t *testing.T) {
 	raw := `
 [ownership]
@@ -53,8 +51,6 @@ func TestOwnershipDefault_ZeroValue(t *testing.T) {
 	}
 }
 
-// === Task 2: fail-closed validation ===
-
 func TestValidateOwnership_DefaultInvalid(t *testing.T) {
 	p := policy.Policy{
 		ObjectModel: policy.ObjectModel{EnabledKinds: []string{"service"}},
@@ -80,7 +76,7 @@ func TestValidateOwnership_ByKindInvalidMode(t *testing.T) {
 
 func TestValidateOwnership_ByKindNotEnabled(t *testing.T) {
 	p := policy.Policy{
-		ObjectModel: policy.ObjectModel{EnabledKinds: []string{"service"}}, // 没 package
+		ObjectModel: policy.ObjectModel{EnabledKinds: []string{"service"}}, // no package
 		Ownership: policy.Ownership{
 			Default: policy.OwnershipUnmanaged,
 			ByKind:  map[string]policy.OwnershipMode{"package": policy.OwnershipObserve},
@@ -94,7 +90,7 @@ func TestValidateOwnership_ByKindNotEnabled(t *testing.T) {
 func TestValidateOwnership_DefaultEmptyFillsUnmanaged(t *testing.T) {
 	p := policy.Policy{
 		ObjectModel: policy.ObjectModel{EnabledKinds: []string{"service"}},
-		Ownership:   policy.Ownership{}, // Default 空
+		Ownership:   policy.Ownership{}, // Default empty
 	}
 	if err := p.ValidateOwnership(); err != nil {
 		t.Fatal(err)

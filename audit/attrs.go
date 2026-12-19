@@ -7,30 +7,36 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ErrAttrsUnsupported 表示当前 fs 不支持 append-only attrs(例如 tmpfs /
-// 某些容器 overlay)。调用方应走 best-effort 路径(允许 rename / 接受窗口),
-// 不要把这条 err 当致命失败。
+// ErrAttrsUnsupported reports that the filesystem does not support append-only
+// attributes (tmpfs, some container overlay filesystems). Callers must take
+// the best-effort path there (rename allowed, window accepted) instead of
+// treating this error as fatal.
 var ErrAttrsUnsupported = errors.New("audit: append-only attribute not supported on this filesystem")
 
-// fsAppendFL 是 ext4/xfs 等 Linux fs 的 FS_APPEND_FL 位掩码(linux/fs.h)。
-// x/sys/unix 未导出该常量(与 arch 无关,使用裸值);SDK 依赖此位做轮转时的
-// append-only 切换。内核 ABI 稳定,变更风险低。
+// fsAppendFL is the FS_APPEND_FL bit mask used by ext4/xfs and other Linux
+// filesystems (linux/fs.h). x/sys/unix does not export the constant and the
+// value is architecture independent, so the raw value is used here; the SDK
+// depends on this bit to switch append-only during rotation. The kernel ABI is
+// stable, so the change risk is low.
 const fsAppendFL = 0x20
 
-// AppendOnlyOps 是 chattr +a 的可注入抽象。默认实现 xattrOps 用 FS_IOC_*;
-// 测试可注入 fake 来免 root。
+// AppendOnlyOps is the injectable abstraction over "chattr +a". The default
+// implementation xattrOps drives the FS_IOC_* ioctls; tests inject a fake to
+// run without root.
 type AppendOnlyOps interface {
-	// HasAppend 报告 path 上是否置了 FS_APPEND_FL。
-	// 探测期间发现 fs 不支持 → 返回 (false, ErrAttrsUnsupported)。
+	// HasAppend reports whether FS_APPEND_FL is set on path. A filesystem that
+	// turns out not to support the flag yields (false, ErrAttrsUnsupported).
 	HasAppend(path string) (bool, error)
-	// ClearAppend 清除 FS_APPEND_FL;权限不足 → 返回 os.ErrPermission 包裹的错。
+	// ClearAppend clears FS_APPEND_FL; insufficient permission yields an error
+	// wrapping os.ErrPermission.
 	ClearAppend(path string) error
-	// SetAppend 设置 FS_APPEND_FL。
+	// SetAppend sets FS_APPEND_FL.
 	SetAppend(path string) error
 }
 
-// xattrOps 是默认实现,使用 x/sys/unix 的 FS_IOC_GETFLAGS / FS_IOC_SETFLAGS
-// 直接走内核 ioctl,不依赖 chattr / lsattr shell 工具。
+// xattrOps is the default implementation: it drives the kernel ioctls
+// FS_IOC_GETFLAGS / FS_IOC_SETFLAGS through x/sys/unix instead of shelling out
+// to chattr / lsattr.
 type xattrOps struct{}
 
 func (xattrOps) HasAppend(p string) (bool, error) {
@@ -41,7 +47,8 @@ func (xattrOps) HasAppend(p string) (bool, error) {
 	defer f.Close()
 	flags, err := unix.IoctlGetInt(int(f.Fd()), unix.FS_IOC_GETFLAGS)
 	if err != nil {
-		// 内核回报"非字符设备"或"不支持"即视为 fs 不支持 attrs。
+		// ENOTTY / EOPNOTSUPP / ENOSYS are how the kernel reports "not a
+		// character device" or "not supported", i.e. the filesystem has no attrs.
 		if errors.Is(err, unix.ENOTTY) || errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.ENOSYS) {
 			return false, ErrAttrsUnsupported
 		}
@@ -50,20 +57,22 @@ func (xattrOps) HasAppend(p string) (bool, error) {
 	return flags&fsAppendFL != 0, nil
 }
 
-// openForAttrs 以 ioctl 改标志所需的写权限打开文件。
+// openForAttrs opens the file with the write access the ioctl needs.
 //
-// 必须带 O_APPEND:内核 may_open 对带 FS_APPEND_FL 的 inode 做硬检查 —— 请求
-// MAY_WRITE 却不带 O_APPEND 直接 EPERM(与 euid 无关)。轮转正是要在 +a 文件上
-// 动标志,漏了 O_APPEND 就让「清 append-only」这一步永远失败。
+// O_APPEND is mandatory: the kernel's may_open hard-checks inodes carrying
+// FS_APPEND_FL and answers EPERM (regardless of euid) when MAY_WRITE is
+// requested without O_APPEND. Rotation manipulates the flag of a "+a" file,
+// so dropping O_APPEND would make the "clear append-only" step fail forever.
 func openForAttrs(p string) (*os.File, error) {
 	return os.OpenFile(p, os.O_RDWR|os.O_APPEND, 0)
 }
 
-// setFlags 写回 inode 标志位。
+// setFlags writes the inode flags back.
 //
-// FS_IOC_SETFLAGS 要求第三个 ioctl 参数是**指向 int 的指针**;unix.IoctlSetInt
-// 按值直传(内部是 uintptr(value)),内核解引用该"地址"即 EFAULT/bad address。
-// 必须用 IoctlSetPointerInt 才会传 &v。
+// FS_IOC_SETFLAGS requires the third ioctl argument to be a *pointer to int*;
+// unix.IoctlSetInt passes the value directly (internally uintptr(value)), so
+// the kernel dereferences that "address" and returns EFAULT/bad address.
+// IoctlSetPointerInt is the only call that actually passes &v.
 func setFlags(f *os.File, flags int) error {
 	return unix.IoctlSetPointerInt(int(f.Fd()), unix.FS_IOC_SETFLAGS, flags)
 }
@@ -94,12 +103,14 @@ func (xattrOps) SetAppend(p string) error {
 	return setFlags(f, flags|fsAppendFL)
 }
 
-// appendOnlyOps 是当前生效的实现(包级单例);SetAppendOnlyOps 替换。
-// 并发不安全,仅启动期调用。
+// appendOnlyOps is the implementation currently in effect (a package-level
+// singleton) and SetAppendOnlyOps replaces it. It is not concurrency safe and
+// may only be called during start-up.
 var appendOnlyOps AppendOnlyOps = xattrOps{}
 
-// SetAppendOnlyOps 注入自定义实现(测试用);传 nil 不被允许。
+// SetAppendOnlyOps injects a custom implementation (for tests); nil is not
+// accepted.
 func SetAppendOnlyOps(ops AppendOnlyOps) { appendOnlyOps = ops }
 
-// CurrentAppendOnlyOps 返回当前实例(rotate 调用)。
+// CurrentAppendOnlyOps returns the implementation currently in effect.
 func CurrentAppendOnlyOps() AppendOnlyOps { return appendOnlyOps }

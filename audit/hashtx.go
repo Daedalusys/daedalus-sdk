@@ -1,7 +1,8 @@
 package audit
 
-// hashtx.go —— 条件 tx 载荷扩展: Record ↔ 哈希载荷 / 记录回读解析。
-// 基段 6 拼接逐字节复用 ComputeEntryHash, tx 段仅在 TxID 非空时条件追加。
+// hashtx.go — conditional tx payload extension: Record ↔ hash payload and
+// record readback parsing. The 6-part base segment reuses ComputeEntryHash
+// byte for byte; the tx segment is appended only when TxID is non-empty.
 
 import (
 	"crypto/sha256"
@@ -9,12 +10,14 @@ import (
 	"strconv"
 )
 
-// payloadFor 组装 r 的哈希载荷字节。
+// payloadFor assembles the hash payload bytes of r.
 //
-// 基段 = timestamp+identity+tool+args_str+outcome+prev_hash(与 ComputeEntryHash
-// 完全一致的 6 段拼接); 仅当 TxID 非空时追加 tx_id + strconv.Itoa(tx_step) +
-// tx_prev_hash 三段。非 tx 记录的返回值与 6 参路径的入参拼接逐字节相同 →
-// 创世金样的哈希不受本扩展影响(发射端判据与 toValue 的 setIfNonEmpty 同源)。
+// Base = timestamp+identity+tool+args_str+outcome+prev_hash (the same 6-part
+// concatenation as ComputeEntryHash); a non-empty TxID appends the three extra
+// parts tx_id + strconv.Itoa(tx_step) + tx_prev_hash. For non-tx records the
+// result is byte-identical to the 6-arg path's concatenation, so the genesis
+// golden hash is unaffected by this extension (the emitter criterion is the
+// same source as toValue's setIfNonEmpty).
 func payloadFor(r Record) []byte {
 	payload := r.Timestamp + r.Identity + r.Tool + r.Args.ArgsString() + r.Outcome + r.PrevHash
 	if r.TxID != "" {
@@ -23,19 +26,22 @@ func payloadFor(r Record) []byte {
 	return []byte(payload)
 }
 
-// ComputeEntryHashRecord 是 ComputeEntryHash 的记录形态超集:
-// entry_hash = SHA-256(payloadFor(r)) 小写十六进制。
-// 非 tx 记录(TxID == "")必须与 6 参路径产生同一摘要(由 tx_test.go 把关)。
+// ComputeEntryHashRecord is the Record-shaped superset of ComputeEntryHash:
+// entry_hash = SHA-256(payloadFor(r)) as lowercase hex.
+// Non-tx records (TxID == "") must produce the same digest as the 6-arg path
+// (pinned by tx_test.go).
 func ComputeEntryHashRecord(r Record) string {
 	sum := sha256.Sum256(payloadFor(r))
 	return hex.EncodeToString(sum[:])
 }
 
-// recordFromValue 把解析好的对象值还原为完整 Record(含条件 tx 键);
-// 必需字段缺失/类型错、或 in-tx 行的 tx_step 非整数 → ok=false(视为损坏)。
+// recordFromValue restores the parsed object value into a full Record
+// (including the optional tx keys). A missing or mistyped required field, or a
+// non-integer tx_step on an in-tx line, yields ok=false (treated as corrupt).
 //
-// 供 lastNonTxRecord 回溯、Verify 的 in-tx 哈希派发与金样字节防护测试共用;
-// tx_prev_hash 缺失按空串还原(与 setIfNonEmpty 对空串的抑制互为镜像)。
+// Shared by lastNonTxRecord's backtracking, Verify's in-tx hash dispatch and
+// the golden-bytes guard test; a missing tx_prev_hash restores as the empty
+// string (the mirror image of setIfNonEmpty suppressing empty strings).
 func recordFromValue(v *Value) (Record, bool) {
 	if v == nil || !v.IsObject() {
 		return Record{}, false

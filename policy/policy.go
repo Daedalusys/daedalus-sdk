@@ -1,19 +1,24 @@
-// Package policy 从 shared/policy.toml 读取 Daedalus 能力策略的单一事实源。
+// Package policy reads the single source of truth for Daedalus capability
+// policy from shared/policy.toml.
 //
-// shell/fs 白名单、路径规则、净化环境与超时的权威定义集中于共享
-// policy.toml(镜像内 /opt/daedalus/shared/policy.toml),由 Go 能力服务器
-// 启动时读取并经 shellpolicy.WithPolicy / pathguard.WithAllowedDirs 注入。
+// The authoritative definitions of the shell/fs allowlists, path rules, clean
+// environment and timeouts live in shared policy.toml (in the image,
+// /opt/daedalus/shared/policy.toml); the Go capability server reads it at
+// start-up and injects it via shellpolicy.WithPolicy /
+// pathguard.WithAllowedDirs.
 //
-// 路径解析优先级:DAEDALUS_POLICY_PATH 环境变量(显式指向,文件损坏/缺失一律
-// 报错,绝不静默吞掉)→ 生产路径 /opt/daedalus/shared/policy.toml → 开发态
-// 自 cwd 逐级上溯尝试 DevRelPaths 候选(既含老布局 daedalus-core/...,也含
-// 与仓目录名无关的 files/system/... 形态,仓副本改名后仍能命中)。三处皆无 →
-// ErrNotFound;LoadOrDefault 默认同样 fail-closed 拒绝启动(与"损坏拒绝启动"
-// 哲学一致),仅显式设置 DAEDALUS_POLICY_MODE=development(开发/测试 opt-in)
-// 才回退 Default(),不隐式猜测环境。
+// Path resolution priority: the DAEDALUS_POLICY_PATH environment variable
+// (explicit; a damaged or missing file always errors and is never swallowed) →
+// the production path /opt/daedalus/shared/policy.toml → in development, walk
+// up from cwd trying the DevRelPaths candidates (both the old daedalus-core/...
+// layout and the repo-name-independent files/system/... form, so a renamed repo
+// copy still hits). None of the three → ErrNotFound; LoadOrDefault also fails
+// closed by default, and only an explicit DAEDALUS_POLICY_MODE=development (a
+// dev/test opt-in) falls back to Default(), never guessing the environment.
 //
-// ALLOW_COMMANDS 环境变量维持 REPLACE 语义(与 shellpolicy.ResolveAllowCommands
-// 一致):非空时整体替换 allowed_commands,而非取并集。
+// The ALLOW_COMMANDS environment variable keeps REPLACE semantics (matching
+// shellpolicy.ResolveAllowCommands): when non-empty it replaces
+// allowed_commands wholesale rather than unioning.
 package policy
 
 import (
@@ -29,56 +34,69 @@ import (
 )
 
 const (
-	// EnvPolicyPath 是策略文件的显式注入环境变量(测试/部署用)。
+	// EnvPolicyPath is the explicit policy-file injection env var (tests and
+	// deployments).
 	EnvPolicyPath = "DAEDALUS_POLICY_PATH"
-	// EnvAllowCommands 是命令白名单的整体替换环境变量(REPLACE 语义)。
+	// EnvAllowCommands is the whole-allowlist replacement env var (REPLACE
+	// semantics).
 	EnvAllowCommands = "ALLOW_COMMANDS"
-	// EnvPolicyMode 是策略缺失时的回退开关:仅取值 development 才允许
-	// LoadOrDefault 回退 Default();缺省(生产语义)fail-closed 拒绝启动。
+	// EnvPolicyMode is the fallback switch when policy is missing: only the
+	// value development lets LoadOrDefault fall back to Default(); unset (the
+	// production semantic) fails closed and refuses to start.
 	EnvPolicyMode = "DAEDALUS_POLICY_MODE"
-	// PolicyModeDevelopment 是 EnvPolicyMode 唯一接受的取值。
+	// PolicyModeDevelopment is the only accepted value of EnvPolicyMode.
 	PolicyModeDevelopment = "development"
 	ProductionPath        = "/opt/daedalus/shared/policy.toml"
 )
 
-// DevRelPaths 是开发态回溯的候选相对路径列表(自 cwd 逐级上溯,每层目录 ×
-// 每个候选嵌套匹配)。顺序即优先级:
+// DevRelPaths is the candidate relative-path list for the development-time
+// walk (walk up from cwd; each directory level × each candidate). The order is
+// the priority:
 //
-//  1. daedalus-core/files/... —— 老布局(仓副本固定叫 daedalus-core)命中面,
-//     放最前是因为它是既有工作流的实际来源,不能被新候选静默挤掉;
-//  2. files/system/opt/daedalus/shared/policy.toml —— 与仓目录名无关的形态。
-//     开发态从"仓副本"跑控制面时,副本目录不保证叫 daedalus-core
-//     (~/daedalus-e2e/core 这类命名很常见),只认仓名的候选会全部落空 →
-//     ErrNotFound → 控制面 fail-closed 拒跑;此候选按仓内路径定位,与改名无关;
-//  3. testdata/policy.toml —— SDK 仓自带 fixture,兜底(CWD 级即命中,实际
-//     优先于跨仓候选:回溯是"层 × 候选",同层内先比候选)。
+//  1. daedalus-core/files/... — the hit surface for the old layout; it stays
+//     first because it is the actual source of the existing workflow and must
+//     not be silently displaced by a new candidate;
+//  2. files/system/opt/daedalus/shared/policy.toml — the repo-name-independent
+//     form. A repo copy's directory is not guaranteed to be called
+//     daedalus-core (~/daedalus-e2e/core is common), so a repo-name-only
+//     candidate would miss everything → ErrNotFound → the control plane fails
+//     closed and refuses to run;
+//  3. testdata/policy.toml — the SDK repo's own fixture, the fallback (it hits
+//     at the cwd level, and wins over cross-repo candidates because the walk
+//     compares candidates within a level first).
 var DevRelPaths = []string{
-	"daedalus-core/files/system/opt/daedalus/shared/policy.toml", // 跨仓平级 clone 时命中(老布局,优先级最高)
-	"files/system/opt/daedalus/shared/policy.toml",               // 与仓目录名无关:仓副本改名后仍命中
-	"testdata/policy.toml",                                       // SDK 仓自带 fixture(CWD 级命中)
+	"daedalus-core/files/system/opt/daedalus/shared/policy.toml", // hits on sibling cross-repo clones (old layout, highest priority)
+	"files/system/opt/daedalus/shared/policy.toml",               // repo-name independent: still hits after a renamed repo copy
+	"testdata/policy.toml",                                       // the SDK repo's own fixture (hits at cwd level)
 }
 
-// ErrNotFound 表示按解析优先级未找到任何策略文件(生产语义 fail-closed;
-// 回退 Default() 需 DAEDALUS_POLICY_MODE=development 显式 opt-in);
-// 与"文件存在但损坏/字段缺失"(真解析错误)严格区分,后者必须拒绝启动。
-// 文案带解法:调用方可用 DAEDALUS_POLICY_PATH 显式指定策略文件路径,
-// 无需依赖目录布局猜测。
+// ErrNotFound means no policy file was found by the resolution priority (the
+// production semantic is fail-closed; falling back to Default() requires an
+// explicit DAEDALUS_POLICY_MODE=development opt-in). It is strictly distinct
+// from "file exists but is damaged / missing fields" (a real parse error),
+// which must refuse to start. The text carries a remedy: callers can point
+// DAEDALUS_POLICY_PATH at an explicit policy file instead of guessing layout.
 var ErrNotFound = errors.New("policy: 未找到 policy.toml(生产路径与仓库回溯均未命中;可用环境变量 " +
 	EnvPolicyPath + " 显式指定策略文件路径)")
 
-// policyDisabledSentinel 是 daedalus-tx policy.set absent Apply 写入的首行标记。
-// policy.Load 检测到它即返回 ErrDisabled(不是 ErrNotFound,不是解析错)。
-// 严格首行匹配:哨兵前面的任何注释/空行都不算 disabled(防"包装过的哨兵"绕过)。
+// policyDisabledSentinel is the first-line marker daedalus-tx policy.set absent
+// Apply writes. policy.Load returns ErrDisabled when it sees it (not
+// ErrNotFound, not a parse error).
+// Strict first-line match: any comment or blank line before the sentinel does
+// not count as disabled (so a "wrapped sentinel" cannot bypass it).
 const policyDisabledSentinel = "# daedalus:disabled\n"
 
-// DisabledSentinel 是 policyDisabledSentinel 的导出形态:daedalus-core 的
-// policy.set 适配器必须写入**逐字节一致**的哨兵,故经本常量跨仓共享,避免两边
-// 手写字面量漂移。SDK 仍是哨兵字节的唯一事实源。
+// DisabledSentinel is the exported form of policyDisabledSentinel: daedalus-core's
+// policy.set adapter must write a **byte-identical** sentinel, so this constant
+// is shared across repos to prevent hand-written literals from drifting. The SDK
+// remains the single source of truth for the sentinel bytes.
 const DisabledSentinel = policyDisabledSentinel
 
-// ErrDisabled 表示策略文件被 daedalus-tx 显式停用(kill switch),与"缺失"、
-// "损坏"严格区分:调用方 fail-closed 拒启,且**不**走 DAEDALUS_POLICY_MODE=development
-// 的 Default() 回退(那是 ErrNotFound 的语义)。
+// ErrDisabled means the policy file was explicitly disabled by daedalus-tx (a
+// kill switch), strictly distinct from "missing" and "damaged": callers fail
+// closed and refuse to start, and it does **not** take the
+// DAEDALUS_POLICY_MODE=development Default() fallback (that is ErrNotFound's
+// semantic).
 var ErrDisabled = errors.New("policy: 策略被 daedalus-tx 显式停用 (kill switch)")
 
 type Shell struct {
@@ -88,92 +106,115 @@ type Shell struct {
 	BlockedPaths        []string          `toml:"blocked_paths"`
 	CleanEnv            map[string]string `toml:"clean_env"`
 	TimeoutMs           int64             `toml:"timeout_ms"`
-	// MaxOutputBytes 是 stdout / stderr 各自的输出上限(字节;>0 有效,<=0 视为缺省,fail-closed)。
+	// MaxOutputBytes is the output cap for stdout / stderr each (bytes; >0
+	// valid, <=0 treated as missing, fail-closed).
 	MaxOutputBytes int64 `toml:"max_output_bytes"`
 }
 
 type FS struct {
 	AllowedDirs []string `toml:"allowed_dirs"`
-	// MaxReadBytes 是 read_file 单次读取上限(字节;>0 有效,<=0 视为缺省,fail-closed)。
+	// MaxReadBytes is the per-call read cap of read_file (bytes; >0 valid, <=0
+	// treated as missing, fail-closed).
 	MaxReadBytes int64 `toml:"max_read_bytes"`
 }
 
 type Audit struct {
 	LogPath string `toml:"log_path"`
-	// MaxSizeMB 是 audit.jsonl 轮转阈值(>=0;<=0 视为缺省,fail-closed)。
+	// MaxSizeMB is the audit.jsonl rotation threshold (>=0; <=0 treated as
+	// missing, fail-closed).
 	MaxSizeMB int64 `toml:"max_size_mb"`
-	// RetainDays 是归档保留天数;验收硬底线 >=30。
+	// RetainDays is the archive retention in days; the acceptance hard floor is >=30.
 	RetainDays int64 `toml:"retain_days"`
 }
 
-// State 对应 TOML [state] 表:state.jsonl 缓存轮转阈值。
+// State corresponds to the TOML [state] table: state.jsonl cache rotation
+// threshold.
 type State struct {
-	// MaxSizeMB 是 state.jsonl 轮转阈值(>0;<=0 视为缺省,fail-closed)。
+	// MaxSizeMB is the state.jsonl rotation threshold (>0; <=0 treated as
+	// missing, fail-closed).
 	MaxSizeMB int64 `toml:"max_size_mb"`
 }
 
-// ObjectModel 对应 TOML [objectmodel] 表:资源 kind 的正向启用白名单
-// (未列入即未启用,fail-closed);kind 词表单一事实源在 objectmodel 包。
+// ObjectModel corresponds to the TOML [objectmodel] table: the positive
+// enable-list of resource kinds (unlisted means disabled, fail-closed); the
+// single source of truth for the kind vocabulary is the objectmodel package.
 type ObjectModel struct {
 	EnabledKinds []string `toml:"enabled_kinds"`
 }
 
-// Blueprints 对应 TOML [blueprints] 表:蓝图渲染/校验/重载/密钥来源的强制策略值。
+// Blueprints corresponds to the TOML [blueprints] table: the mandatory policy
+// values for blueprint rendering / validation / reload / secret sources.
 type Blueprints struct {
-	// OutputDirs 是渲染输出的允许目录前缀,与 pathguard 联动。
+	// OutputDirs are the allowed directory prefixes for rendered output, wired
+	// to pathguard.
 	OutputDirs []string `toml:"output_dirs"`
-	// PostCheckCommands 经 shellpolicy.RegisterBlueprintsPostCheckSource 钩子注入
-	// (本包不 import shellpolicy,避免循环依赖)。
+	// PostCheckCommands are injected through the
+	// shellpolicy.RegisterBlueprintsPostCheckSource hook (this package does not
+	// import shellpolicy, avoiding an import cycle).
 	PostCheckCommands []string `toml:"post_check_commands"`
-	// ReloadServices 是 reload 允许触发的服务名,经 daedalus-tx 的 service.set 通道。
+	// ReloadServices are the service names reload may trigger, through
+	// daedalus-tx's service.set channel.
 	ReloadServices []string `toml:"reload_services"`
-	// SecretSources 是 secret 引用解析来源,限用户态。
+	// SecretSources are the resolution sources for secret references, limited to
+	// user space.
 	SecretSources []string `toml:"secret_sources"`
 }
 
-// Confirmation 对应 TOML [confirmation] 表:通用 confirm_token 单次性契约的
-// 全局参数。TTLSeconds 与 confirmation.ConfirmTokenTTL(15 分钟)对齐,
-// policy.toml 此处为文档/诊断参考;实际生效值在 confirmation 包内,改 TTL 必须
-// 改 confirmation 常量并跑 drift 测试。MaxPendingTokens 是单进程最大未消费
-// 令牌数(超限由 confirmation 包自行 purge),policy 仅文档化。
+// Confirmation corresponds to the TOML [confirmation] table: global parameters
+// of the generic confirm_token single-use contract. TTLSeconds aligns with
+// confirmation.ConfirmTokenTTL (15 minutes) and is documentation/diagnostic
+// reference only; the effective value lives in the confirmation package, so
+// changing the TTL means changing that constant and running the drift test.
+// MaxPendingTokens is the per-process maximum of unconsumed tokens (over-limit
+// is purged by the confirmation package itself); policy only documents it.
 type Confirmation struct {
 	TTLSeconds       int64 `toml:"ttl_seconds"`
 	MaxPendingTokens int64 `toml:"max_pending_tokens"`
 }
 
-// DiskClean 对应 TOML [diskclean] 表:daedalus.disk-clean 插件的写白名单与
-// 旧内核路径模板。AllowedWriteDirs 经 pathguard.ValidateWritePath 二档校验,
-// 消费方在插件 applyPolicy 阶段把它合并进 pathguard.AllowedDirs。
+// DiskClean corresponds to the TOML [diskclean] table: the daedalus.disk-clean
+// plugin's write allowlist and old-kernel path template. AllowedWriteDirs goes
+// through pathguard.ValidateWritePath's second tier; the consumer merges it
+// into pathguard.AllowedDirs during the plugin's applyPolicy stage.
 type DiskClean struct {
 	AllowedWriteDirs    []string `toml:"allowed_write_dirs"`
 	OldKernelDirPattern string   `toml:"old_kernel_dir_pattern"`
 }
 
-// Fleet 对应 TOML [fleet] 表:跨机 Plan 的风险默认值与调度参数。
-// 本节的判定表是控制面风险分类的单一事实源(内核/security 包、敏感路径、
-// 关键 systemd 单元、bootc 适配器);控制面按它把 intent 判成 low/high,
-// **无法判定一律折向 high**(fail-closed),人审可显式把 low 标 high,反向不成立。
-// 六个键与 policy.Default() 由三点漂移测试钉死。
+// Fleet corresponds to the TOML [fleet] table: cross-host Plan risk defaults
+// and scheduling parameters. This table is the single source of truth for the
+// control plane's risk classification (kernel/security packages, sensitive
+// paths, critical systemd units, bootc adapters); an intent is classified
+// low/high from it, and **anything undecidable folds to high** (fail-closed).
+// Human review may explicitly promote low to high, never the reverse. The six
+// keys and policy.Default() are pinned by the three-point drift test.
 type Fleet struct {
-	// HighRiskPackages 是 package.set 触即高危的包名/前缀(内核与 security 包)。
+	// HighRiskPackages are the package names/prefixes that make package.set
+	// immediately high-risk (kernel and security packages).
 	HighRiskPackages []string `toml:"high_risk_packages"`
-	// HighRiskPathPrefixes 是 file.set 触即高危的路径前缀(带 '/' 边界匹配)。
+	// HighRiskPathPrefixes are the path prefixes that make file.set immediately
+	// high-risk (matched with a '/' boundary).
 	HighRiskPathPrefixes []string `toml:"high_risk_path_prefixes"`
-	// HighRiskServices 是 service.set 触即高危的 systemd 单元名/前缀。
+	// HighRiskServices are the systemd unit names/prefixes that make service.set
+	// immediately high-risk.
 	HighRiskServices []string `toml:"high_risk_services"`
-	// HighRiskAdapters 是无条件高危的适配器(bootc 升级/切换/回滚)。
+	// HighRiskAdapters are unconditionally high-risk adapters (bootc
+	// upgrade/switch/rollback).
 	HighRiskAdapters []string `toml:"high_risk_adapters"`
-	// TransientRetryMax 是低危 intent 遇瞬时失败时的最大自动重试次数。
+	// TransientRetryMax is the maximum automatic retries for a low-risk intent
+	// that hits a transient failure.
 	TransientRetryMax int64 `toml:"transient_retry_max"`
-	// HeartbeatTimeoutSeconds 是 agent 心跳超时(秒),与 agent 侧心跳间隔同源。
+	// HeartbeatTimeoutSeconds is the agent heartbeat timeout in seconds, sharing
+	// its source with the agent-side heartbeat interval.
 	HeartbeatTimeoutSeconds int64 `toml:"heartbeat_timeout_seconds"`
 }
 
-// OwnershipMode 是资源管理 ownership 模式的封闭枚举(线协议值,逐字对齐
-// docs/desired-state-projection.md §3 与 VISION.md §10 P4)。
+// OwnershipMode is the closed enum of resource-management ownership modes (wire
+// protocol values, aligned verbatim with docs/desired-state-projection.md §3
+// and VISION.md §10 P4).
 type OwnershipMode string
 
-// ownership 四档模式(默认最保守)。
+// The four ownership modes (the default is the most conservative).
 const (
 	OwnershipUnmanaged        OwnershipMode = "unmanaged"
 	OwnershipObserve          OwnershipMode = "observe"
@@ -181,7 +222,8 @@ const (
 	OwnershipManagedReconcile OwnershipMode = "managed/reconcile"
 )
 
-// Valid 报告模式是否属于封闭枚举;表外值一律拒绝(fail-closed)。
+// Valid reports whether the mode belongs to the closed enum; any value outside
+// the table is rejected (fail-closed).
 func (m OwnershipMode) Valid() bool {
 	switch m {
 	case OwnershipUnmanaged, OwnershipObserve,
@@ -191,18 +233,20 @@ func (m OwnershipMode) Valid() bool {
 	return false
 }
 
-// Ownership 对应 TOML [ownership] 表:资源管理 ownership 模式策略节。
-// Default 是未列入 ByKind 的 kind 使用的默认模式;ByKind 按 kind 粒度覆盖。
+// Ownership corresponds to the TOML [ownership] table: the resource-management
+// ownership mode policy section.
+// Default is the mode for kinds not listed in ByKind; ByKind overrides per kind.
 type Ownership struct {
 	Default OwnershipMode            `toml:"default"`
 	ByKind  map[string]OwnershipMode `toml:"by_kind"`
 }
 
-// ValidateOwnership 校验 ownership 策略节(fail-closed):
-//   - Default 为空时填充 OwnershipUnmanaged,为兼容老配置;
-//   - Default 不在封闭枚举 → 报 "ownership default mode invalid: <m>";
-//   - ByKind[k] 不在枚举 → 报 "ownership.by_kind.<k> invalid mode: <m>";
-//   - ByKind[k] 不在 enabled_kinds → 报 "ownership.by_kind.<k> not in enabled_kinds"。
+// ValidateOwnership validates the ownership policy section (fail-closed):
+//   - an empty Default is filled with OwnershipUnmanaged for old-config
+//     compatibility;
+//   - Default outside the closed enum → "ownership default mode invalid: <m>";
+//   - ByKind[k] outside the enum → "ownership.by_kind.<k> invalid mode: <m>";
+//   - ByKind[k] not in enabled_kinds → "ownership.by_kind.<k> not in enabled_kinds".
 func (p *Policy) ValidateOwnership() error {
 	if p.Ownership.Default == "" {
 		p.Ownership.Default = OwnershipUnmanaged
@@ -225,7 +269,7 @@ func (p *Policy) ValidateOwnership() error {
 	return nil
 }
 
-// Policy 是 policy.toml 的完整解析结果。
+// Policy is the complete parsed result of policy.toml.
 type Policy struct {
 	Shell        Shell        `toml:"shell"`
 	FS           FS           `toml:"fs"`
@@ -239,10 +283,11 @@ type Policy struct {
 	Fleet        Fleet        `toml:"fleet"`
 }
 
-// ResolvePath 按文档优先级解析策略文件路径。
-// 未命中任何候选时返回包装 ErrNotFound 的错误;DAEDALUS_POLICY_PATH
-// 指向的文件不存在**不算**未命中(由 Load 如实报读盘错误),
-// 因为显式指向被静默降级会掩盖部署错误。
+// ResolvePath resolves the policy file path by the documented priority.
+// When no candidate hits it returns an error wrapping ErrNotFound; a
+// non-existent file at DAEDALUS_POLICY_PATH does **not** count as a miss
+// (Load reports the real read error), because silently degrading an explicit
+// pointer would mask deployment errors.
 func ResolvePath() (string, error) {
 	if p := os.Getenv(EnvPolicyPath); p != "" {
 		return p, nil
@@ -268,9 +313,10 @@ func ResolvePath() (string, error) {
 	return "", ErrNotFound
 }
 
-// Load 解析指定路径的策略文件;path 为空串时先经 ResolvePath 走优先级链。
-// 报错条件(fail-closed):文件读不出、TOML 损坏、未知键(拦截拼写错误)、
-// 必需字段缺失或为空。
+// Load parses the policy file at path; an empty path first goes through
+// ResolvePath's priority chain.
+// Error conditions (fail-closed): unreadable file, damaged TOML, unknown keys
+// (catching typos), required fields missing or empty.
 func Load(path string) (*Policy, error) {
 	if path == "" {
 		var err error
@@ -282,9 +328,11 @@ func Load(path string) (*Policy, error) {
 	if err != nil {
 		return nil, fmt.Errorf("policy: 读取 %s 失败: %w", path, err)
 	}
-	// 首行严格匹配 disabled 哨兵(在解析之前短路):表示本文件由 policy.set absent
-	// 主动停用。与"缺失"(ErrNotFound)严格区分——后者可经 dev opt-in 回退 Default(),
-	// disabled 是显式 kill switch,永远 fail-closed。
+	// Strict first-line match on the disabled sentinel (short-circuits before
+	// parsing): the file was actively disabled by policy.set absent. Strictly
+	// distinct from "missing" (ErrNotFound), which can fall back to Default()
+	// via the dev opt-in; disabled is an explicit kill switch and always fails
+	// closed.
 	if bytes.HasPrefix(data, []byte(policyDisabledSentinel)) {
 		return nil, ErrDisabled
 	}
@@ -307,10 +355,11 @@ func Load(path string) (*Policy, error) {
 	return &p, nil
 }
 
-// LoadOrDefault 是服务器启动入口:策略文件整体缺失时默认 fail-closed 报错
-// (与损坏语义一致,拒绝启动);仅 DAEDALUS_POLICY_MODE=development 显式
-// opt-in 才回退 Default()。文件存在但损坏/字段缺失时原样报错,调用方必须
-// 拒绝启动。
+// LoadOrDefault is the server start-up entry: when the policy file is wholly
+// missing it errors fail-closed by default (same semantic as damaged, refusing
+// to start); only an explicit DAEDALUS_POLICY_MODE=development opt-in falls
+// back to Default(). A file that exists but is damaged or missing fields errors
+// as-is, and callers must refuse to start.
 func LoadOrDefault() (*Policy, error) {
 	p, err := Load("")
 	if errors.Is(err, ErrNotFound) {
@@ -323,8 +372,10 @@ func LoadOrDefault() (*Policy, error) {
 	return p, err
 }
 
-// validate 校验全部必需字段:缺段、缺键、空列表、空字符串、非正超时都视为损坏
-// 策略。空列表一律拒绝是刻意的 fail-closed——配置事故不得静默放宽安全边界。
+// validate checks every required field: a missing section, missing key, empty
+// list, empty string or non-positive timeout all count as a damaged policy.
+// Rejecting empty lists is deliberate fail-closed: a config accident must not
+// silently widen the security boundary.
 func (p *Policy) validate() error {
 	var missing []string
 	requireList := func(name string, v []string) {
@@ -338,14 +389,16 @@ func (p *Policy) validate() error {
 	requireList("shell.blocked_paths", p.Shell.BlockedPaths)
 	requireList("fs.allowed_dirs", p.FS.AllowedDirs)
 	requireList("objectmodel.enabled_kinds", p.ObjectModel.EnabledKinds)
-	// [blueprints] 四字段一律非空(fail-closed):配置事故不得静默放宽蓝图
-	// 输出目录或校验命令边界。
+	// All four [blueprints] fields must be non-empty (fail-closed): a config
+	// accident must not silently widen the blueprint output directories or
+	// post-check command boundary.
 	requireList("blueprints.output_dirs", p.Blueprints.OutputDirs)
 	requireList("blueprints.post_check_commands", p.Blueprints.PostCheckCommands)
 	requireList("blueprints.reload_services", p.Blueprints.ReloadServices)
 	requireList("blueprints.secret_sources", p.Blueprints.SecretSources)
-	// [fleet] 四个列表一律非空(fail-closed):风险判定表不得为空,否则
-	// 内核/敏感路径/关键单元会退化成"低危"。
+	// All four [fleet] lists must be non-empty (fail-closed): the risk table
+	// must never be empty, otherwise kernel packages / sensitive paths /
+	// critical units would degrade to "low-risk".
 	requireList("fleet.high_risk_packages", p.Fleet.HighRiskPackages)
 	requireList("fleet.high_risk_path_prefixes", p.Fleet.HighRiskPathPrefixes)
 	requireList("fleet.high_risk_services", p.Fleet.HighRiskServices)
@@ -354,7 +407,8 @@ func (p *Policy) validate() error {
 	if len(p.Shell.CleanEnv) == 0 {
 		missing = append(missing, "shell.clean_env")
 	} else if _, ok := p.Shell.CleanEnv["PATH"]; !ok {
-		// PATH 缺失会让 argv 直发的裸命令名查不到可执行文件,属配置事故。
+		// A missing PATH would leave bare command names sent directly as argv
+		// without an executable to find; that is a config accident.
 		missing = append(missing, "shell.clean_env.PATH")
 	}
 	if p.Shell.TimeoutMs <= 0 {
@@ -372,15 +426,17 @@ func (p *Policy) validate() error {
 	if p.Audit.MaxSizeMB <= 0 {
 		missing = append(missing, "audit.max_size_mb")
 	}
-	// retain_days 是范围违规:并入 missing 列表后统一报错(与其他缺失字段同一种 fail-closed);
-	// 文案带阈值,便于诊断。
+	// retain_days is a range violation: it joins the missing list so it errors
+	// uniformly with the other missing fields (the same fail-closed posture);
+	// the text carries the threshold for diagnostics.
 	if p.Audit.RetainDays < 30 {
 		missing = append(missing, "audit.retain_days (must be >= 30)")
 	}
 	if p.State.MaxSizeMB <= 0 {
 		missing = append(missing, "state.max_size_mb")
 	}
-	// fleet 的两个调度/保活参数必须为正(与 shell.timeout_ms 同型)。
+	// fleet's two scheduling/keepalive parameters must be positive (same shape
+	// as shell.timeout_ms).
 	if p.Fleet.TransientRetryMax <= 0 {
 		missing = append(missing, "fleet.transient_retry_max")
 	}
@@ -399,9 +455,10 @@ func AllocCommands(p *Policy) map[string]struct{} {
 	return AllowedCommands(p, os.Getenv(EnvAllowCommands))
 }
 
-// AllowedCommands 是 AllocCommands 的纯函数形态(envValue 由调用方给出,
-// 便于测试),语义与 shellpolicy.ResolveAllowCommands 逐字对齐:envValue
-// 非空 → 集合**整体替换**策略白名单(REPLACE,非并集);为空 → 返回副本。
+// AllowedCommands is the pure-function form of AllocCommands (envValue is
+// supplied by the caller so it is testable), semantically aligned word for
+// word with shellpolicy.ResolveAllowCommands: a non-empty envValue **replaces**
+// the policy allowlist wholesale (REPLACE, not union); empty returns a copy.
 func AllowedCommands(p *Policy, envValue string) map[string]struct{} {
 	if envValue == "" {
 		return commandSet(p.Shell.AllowedCommands)
@@ -423,8 +480,10 @@ func commandSet(cmds []string) map[string]struct{} {
 	return set
 }
 
-// Default 返回内嵌的出厂默认策略,值与 shellpolicy、pathguard 的既有硬编码
-// 常量逐项一致,由跨包测试比对防止双源漂移。返回全新构造的实例,调用方可安全改动。
+// Default returns the embedded factory-default policy; its values agree item
+// by item with the existing hard-coded constants in shellpolicy and pathguard,
+// checked by cross-package tests to prevent two-source drift. It returns a
+// freshly constructed instance, so callers may safely mutate it.
 func Default() *Policy {
 	return &Policy{
 		Shell: Shell{
@@ -446,13 +505,15 @@ func Default() *Policy {
 				"LANG": "C.UTF-8",
 			},
 			TimeoutMs: 30000,
-			// 输出上限 1 MiB:够放下绝大多数诊断输出,又远低于 MCP 客户端的
-			// 响应体上限(单次调用不再撑爆连接)。
+			// Output cap 1 MiB: enough for the vast majority of diagnostic output
+			// yet far below the MCP client's response-body limit (a single call
+			// can no longer blow up the connection).
 			MaxOutputBytes: 1048576,
 		},
 		FS: FS{
 			AllowedDirs: []string{"/home", "/var/log", "/tmp"},
-			// 读取上限同为 1 MiB:整份大文件灌进响应同样会撑爆客户端。
+			// Read cap is likewise 1 MiB: pouring a whole large file into the
+			// response would similarly blow up the client.
 			MaxReadBytes: 1048576,
 		},
 		Audit: Audit{
@@ -472,15 +533,17 @@ func Default() *Policy {
 			ReloadServices:    []string{"nginx", "haproxy", "postgresql", "redis"},
 			SecretSources:     []string{"kwallet", "credstore"},
 		},
-		// Confirmation 全局参数:TTL 与 confirmation.ConfirmTokenTTL 常量对齐,
-		// policy.toml 此处为文档/诊断参考;MaxPendingTokens 是单进程未消费
-		// 令牌上限(超限由 confirmation 包自行 purge)。
+		// Confirmation global parameters: the TTL aligns with the
+		// confirmation.ConfirmTokenTTL constant and policy.toml documents it as
+		// diagnostic reference; MaxPendingTokens is the per-process cap of
+		// unconsumed tokens (over-limit is purged by the confirmation package).
 		Confirmation: Confirmation{
-			TTLSeconds:       900, // 15 分钟,与 confirmation.ConfirmTokenTTL 默认值一致
+			TTLSeconds:       900, // 15 minutes, matching the confirmation.ConfirmTokenTTL default
 			MaxPendingTokens: 1000,
 		},
-		// DiskClean 写白名单:plugin 启动时经 pathguard.WithAllowedDirs
-		// 注入,与 [fs].allowed_dirs 是两层(全局 / 插件)关系。
+		// DiskClean write allowlist: injected through
+		// pathguard.WithAllowedDirs at plugin start-up, a two-layer (global /
+		// plugin) relationship with [fs].allowed_dirs.
 		DiskClean: DiskClean{
 			AllowedWriteDirs: []string{
 				"/var/log/journal",
@@ -492,24 +555,31 @@ func Default() *Policy {
 			},
 			OldKernelDirPattern: "/boot",
 		},
-		// Ownership 默认最保守;未在 policy.toml 中声明则 platform 零期望。
-		// by_kind 默认与生产 policy.toml 同步(service = observe),三点漂移
-		// 测试(TestPolicy_Ownership_DriftWithRealToml)钉一致。
+		// Ownership defaults to the most conservative mode; undeclared in
+		// policy.toml means zero platform expectation.
+		// The default by_kind stays in sync with production policy.toml
+		// (service = observe), pinned by the three-point drift test
+		// (TestPolicy_Ownership_DriftWithRealToml).
 		Ownership: Ownership{
 			Default: OwnershipUnmanaged,
 			ByKind: map[string]OwnershipMode{
 				"service": OwnershipObserve,
 			},
 		},
-		// Fleet 风险默认值:与生产 policy.toml 的 [fleet] 节逐字一致
-		// (TestPolicy_Fleet_DefaultMatchesRealToml 钉死)。判定表只增不减地
-		// 声明高危面,控制面遇到表外 kind 一律按 high 处理(fail-closed)。
+		// Fleet risk defaults: verbatim identical to the [fleet] section of
+		// production policy.toml (pinned by
+		// TestPolicy_Fleet_DefaultMatchesRealToml). The decision table declares
+		// the high-risk surface additively only; the control plane treats any
+		// out-of-table kind as high (fail-closed).
 		Fleet: Fleet{
 			HighRiskPackages: []string{
 				"kernel",
-				// Debian / Ubuntu 的内核与 polkit 包名:只声明 RHEL 系名会让这两类
-				// 发行上的内核升级被判低危而被自动重试。表里是前缀,故不写裸
-				// "linux-"(否则 linux-base / linux-tools 这类无害包也成高危)。
+				// Debian / Ubuntu kernel and polkit package names: declaring only
+				// the RHEL family names would let kernel upgrades on those two
+				// distros be classified low-risk and retried automatically. The
+				// table holds prefixes, so the bare "linux-" is not listed (it
+				// would make harmless packages like linux-base / linux-tools
+				// high-risk too).
 				"linux-image", "linux-headers", "linux-modules", "linux-firmware", "linux-generic", "linux-signed",
 				"systemd", "dbus", "NetworkManager", "selinux", "polkit", "policykit", "openssh",
 			},
