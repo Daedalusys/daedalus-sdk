@@ -193,7 +193,7 @@ func TestPresetTablePinned(t *testing.T) {
 		{Scope: "sysvinit:start:*", Tier: autonomy.TierConfirm},
 		{Scope: "sysvinit:stop:*", Tier: autonomy.TierConfirm},
 		{Scope: "sysvinit:restart:*", Tier: autonomy.TierConfirm},
-		{Scope: "podman:start:*", Tier: autonomy.TierConfirm},
+		{Scope: "podman:start:*", Tier: autonomy.TierAuto},
 		{Scope: "podman:stop:*", Tier: autonomy.TierConfirm},
 		{Scope: "podman:restart:*", Tier: autonomy.TierConfirm},
 		{Scope: "podman:remove:*", Tier: autonomy.TierHuman},
@@ -246,6 +246,7 @@ func TestPresetClassifyRowByRow(t *testing.T) {
 		{"sysvinit:restart:nginx", userAttrs(), autonomy.TierConfirm, autonomy.ReasonPreset},
 		// podman.
 		{"podman:start:test-web", userAttrs(), autonomy.TierConfirm, autonomy.ReasonPreset},
+		{"podman:start:test-web", autonomy.Attributes{Domain: "user", Known: true, Enabled: true}, autonomy.TierAuto, autonomy.ReasonPreset},
 		{"podman:stop:test-web", userAttrs(), autonomy.TierConfirm, autonomy.ReasonPreset},
 		{"podman:restart:test-web", userAttrs(), autonomy.TierConfirm, autonomy.ReasonPreset},
 		{"podman:remove:test-web", userAttrs(), autonomy.TierHuman, autonomy.ReasonPreset},
@@ -296,6 +297,44 @@ func TestPresetStartStoredAutoButClassifyDowngrades(t *testing.T) {
 	}
 	if got := cfg.Classify(target, userAttrs()); got.Tier != autonomy.TierConfirm {
 		t.Fatalf("不满足降档条件时应降为第二档: %+v", got)
+	}
+}
+
+// TestPodmanStartPresetAutoOnDowngradeCondition pins that the container start
+// preset is auto while the downgrade condition holds: action=start + enabled +
+// not running + known attributes.
+func TestPodmanStartPresetAutoOnDowngradeCondition(t *testing.T) {
+	cfg := autonomy.Default()
+	target := autonomy.Scope{Runtime: "podman", Action: "start", Target: "web"}
+	attrs := autonomy.Attributes{Domain: "user", Known: true, Enabled: true}
+	got := cfg.Classify(target, attrs)
+	if got.Tier != autonomy.TierAuto || got.Reason != autonomy.ReasonPreset {
+		t.Fatalf("容器启动满足降档条件时应落第一档: %+v", got)
+	}
+}
+
+// TestPodmanStartPresetDowngradesWhenRunning pins that the container start
+// preset only holds auto while the downgrade condition holds.
+func TestPodmanStartPresetDowngradesWhenRunning(t *testing.T) {
+	cfg := autonomy.Default()
+	target := autonomy.Scope{Runtime: "podman", Action: "start", Target: "web"}
+	attrs := autonomy.Attributes{Domain: "user", Known: true, Enabled: true, Running: true}
+	got := cfg.Classify(target, attrs)
+	if got.Tier != autonomy.TierConfirm || got.Reason != autonomy.ReasonPreset {
+		t.Fatalf("容器已在运行时降档条件不成立,应落第二档: %+v", got)
+	}
+}
+
+// TestPodmanStopPresetStaysConfirm pins that the container stop preset stays
+// confirm: the downgrade condition requires the action to be start, so stop
+// never reaches the first tier.
+func TestPodmanStopPresetStaysConfirm(t *testing.T) {
+	cfg := autonomy.Default()
+	target := autonomy.Scope{Runtime: "podman", Action: "stop", Target: "web"}
+	attrs := autonomy.Attributes{Domain: "user", Known: true, Enabled: true}
+	got := cfg.Classify(target, attrs)
+	if got.Tier != autonomy.TierConfirm || got.Reason != autonomy.ReasonPreset {
+		t.Fatalf("容器停止必须留在第二档: %+v", got)
 	}
 }
 

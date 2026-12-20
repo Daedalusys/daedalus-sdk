@@ -101,6 +101,12 @@ func TestPolicy_Fleet_DefaultMatchesRealToml(t *testing.T) {
 	if !slices.Equal(real.Fleet.HighRiskAdapters, def.Fleet.HighRiskAdapters) {
 		t.Errorf("fleet.high_risk_adapters 漂移: %v vs %v", real.Fleet.HighRiskAdapters, def.Fleet.HighRiskAdapters)
 	}
+	if !slices.Equal(real.Fleet.HighRiskTasks, def.Fleet.HighRiskTasks) {
+		t.Errorf("fleet.high_risk_tasks 漂移: %v vs %v", real.Fleet.HighRiskTasks, def.Fleet.HighRiskTasks)
+	}
+	if !slices.Equal(real.Fleet.HighRiskContainers, def.Fleet.HighRiskContainers) {
+		t.Errorf("fleet.high_risk_containers 漂移: %v vs %v", real.Fleet.HighRiskContainers, def.Fleet.HighRiskContainers)
+	}
 	if real.Fleet.TransientRetryMax != def.Fleet.TransientRetryMax {
 		t.Errorf("fleet.transient_retry_max 漂移: %d vs %d", real.Fleet.TransientRetryMax, def.Fleet.TransientRetryMax)
 	}
@@ -189,6 +195,44 @@ func TestPolicy_Fleet_RejectsNonPositiveTimeouts(t *testing.T) {
 				t.Errorf("报错未点名 %s: %v", tc.wantSub, err)
 			}
 		})
+	}
+}
+
+// TestPolicy_Fleet_KindScopedListsLoad pins that the two optional kind-scoped
+// lists are read out when a policy file declares them.
+func TestPolicy_Fleet_KindScopedListsLoad(t *testing.T) {
+	section := validFleetSection + "high_risk_tasks = [\"backup.timer\"]\nhigh_risk_containers = [\"vaultwarden\"]\n"
+	p, err := policy.Load(writeFleetPolicy(t, section))
+	if err != nil {
+		t.Fatalf("含 kind 维度名单的合法 [fleet] 段被拒: %v", err)
+	}
+	if !slices.Equal(p.Fleet.HighRiskTasks, []string{"backup.timer"}) {
+		t.Errorf("fleet.high_risk_tasks 未按文件落地: %v", p.Fleet.HighRiskTasks)
+	}
+	if !slices.Equal(p.Fleet.HighRiskContainers, []string{"vaultwarden"}) {
+		t.Errorf("fleet.high_risk_containers 未按文件落地: %v", p.Fleet.HighRiskContainers)
+	}
+}
+
+// TestPolicy_Fleet_KindScopedListsOptional pins that the two kind-scoped lists
+// are optional: a policy file without them loads and leaves both empty.
+func TestPolicy_Fleet_KindScopedListsOptional(t *testing.T) {
+	p, err := policy.Load(writeFleetPolicy(t, validFleetSection))
+	if err != nil {
+		t.Fatalf("缺 kind 维度名单的合法 [fleet] 段被拒: %v", err)
+	}
+	if len(p.Fleet.HighRiskTasks) != 0 || len(p.Fleet.HighRiskContainers) != 0 {
+		t.Errorf("可选 kind 维度名单缺省应为空: %v / %v", p.Fleet.HighRiskTasks, p.Fleet.HighRiskContainers)
+	}
+}
+
+// TestPolicy_Fleet_KindScopedListsEmptyInDefault pins that Default() leaves the
+// two kind-scoped lists empty: they are a capability the consumer declares in
+// its own policy.toml, not a shipped production baseline.
+func TestPolicy_Fleet_KindScopedListsEmptyInDefault(t *testing.T) {
+	def := policy.Default()
+	if len(def.Fleet.HighRiskTasks) != 0 || len(def.Fleet.HighRiskContainers) != 0 {
+		t.Errorf("Default() 的 kind 维度名单应为空: %v / %v", def.Fleet.HighRiskTasks, def.Fleet.HighRiskContainers)
 	}
 }
 

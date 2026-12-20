@@ -47,12 +47,18 @@ type Signer struct {
 
 // Config is the complete tier table: factory presets + user rules + deny lists + signer lists.
 type Config struct {
-	Presets     []Rule
-	Rules       []Rule
-	Deny        []string
-	DenyNames   []string
-	Signers     []Signer
-	DenySigners []string
+	Presets   []Rule
+	Rules     []Rule
+	Deny      []string
+	DenyNames []string
+	// DenyNamesByKind maps a resource kind to that kind's high-risk bare-name
+	// prefixes. The tier table file format never carries it: consumers (the tx
+	// MCP) merge the kind-scoped high-risk lists from policy.toml into it.
+	// Matching is additive: the flat Deny/DenyNames above keep their own
+	// semantics across every kind.
+	DenyNamesByKind map[string][]string
+	Signers         []Signer
+	DenySigners     []string
 }
 
 // Default returns the factory configuration: built-in presets only, with empty user rules, deny lists and signer lists.
@@ -63,10 +69,10 @@ func Default() Config {
 // defaultPresets is the factory preset table: conservative and fail-closed
 // (no match falls to the third tier).
 //
-// The systemd:user start entry is semantically "confirm (auto when the
-// downgrade condition holds)". This package implements auto uniformly as
-// "active only when the downgrade condition holds, otherwise confirm" for
-// presets and user rules alike, so auto is stored directly here.
+// The systemd:user start entry and the container start entry are semantically
+// "confirm (auto when the downgrade condition holds)". This package implements
+// auto uniformly as "active only when the downgrade condition holds, otherwise
+// confirm" for presets and user rules alike, so auto is stored directly here.
 func defaultPresets() []Rule {
 	rules := []Rule{
 		{Scope: "systemd:user:start:*", Tier: TierAuto},
@@ -82,13 +88,26 @@ func defaultPresets() []Rule {
 	for _, action := range []string{"start", "stop", "restart"} {
 		rules = append(rules, Rule{Scope: "sysvinit:" + action + ":*", Tier: TierConfirm})
 	}
-	for _, runtime := range []string{"podman", "docker"} {
-		for _, action := range []string{"start", "stop", "restart"} {
-			rules = append(rules, Rule{Scope: runtime + ":" + action + ":*", Tier: TierConfirm})
-		}
-		for _, action := range []string{"remove", "update"} {
-			rules = append(rules, Rule{Scope: runtime + ":" + action + ":*", Tier: TierHuman})
-		}
+	// Container start is auto: the downgrade condition (action=start + enabled
+	// + not running + known attributes) is exactly "the container exists but
+	// is not running", one step away from the desired state. In container
+	// observations "enabled" maps to "the container exists" (a container that
+	// does not exist cannot be started at all), so an existing but stopped
+	// container is recognizable as the one-step-away case.
+	rules = append(rules, Rule{Scope: "podman:start:*", Tier: TierAuto})
+	// Container stop stays confirm: the downgrade condition requires the
+	// action to be "start", and a stop request never satisfies it, so an auto
+	// row here could never take effect — writing it would only look like a
+	// relaxation that does not exist.
+	rules = append(rules, Rule{Scope: "podman:stop:*", Tier: TierConfirm})
+	rules = append(rules, Rule{Scope: "podman:restart:*", Tier: TierConfirm})
+	rules = append(rules, Rule{Scope: "podman:remove:*", Tier: TierHuman})
+	rules = append(rules, Rule{Scope: "podman:update:*", Tier: TierHuman})
+	for _, action := range []string{"start", "stop", "restart"} {
+		rules = append(rules, Rule{Scope: "docker:" + action + ":*", Tier: TierConfirm})
+	}
+	for _, action := range []string{"remove", "update"} {
+		rules = append(rules, Rule{Scope: "docker:" + action + ":*", Tier: TierHuman})
 	}
 	// Version-changing flatpak/snap actions (including install/remove) are always human: changing version installs a package.
 	for _, runtime := range []string{"flatpak", "snap"} {

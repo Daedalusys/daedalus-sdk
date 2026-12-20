@@ -28,6 +28,11 @@ const (
 // Attribute authority is one-way: it may always tighten, and only one
 // combination permits relaxing.
 type Attributes struct {
+	// Kind identifies the resource kind of the target (service / task /
+	// container / ...; the vocabulary belongs to the consumer). It only selects
+	// the kind-scoped high-risk list: an empty Kind applies no kind-scoped list
+	// at all.
+	Kind string
 	// Domain counts as the user domain only for the literal "user"; all other values (including empty) are treated as strictest.
 	Domain   string
 	HighRisk bool

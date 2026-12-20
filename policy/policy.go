@@ -186,8 +186,9 @@ type DiskClean struct {
 // control plane's risk classification (kernel/security packages, sensitive
 // paths, critical systemd units, bootc adapters); an intent is classified
 // low/high from it, and **anything undecidable folds to high** (fail-closed).
-// Human review may explicitly promote low to high, never the reverse. The six
-// keys and policy.Default() are pinned by the three-point drift test.
+// Human review may explicitly promote low to high, never the reverse. The
+// keys of this table and policy.Default() are pinned by the three-point drift
+// test.
 type Fleet struct {
 	// HighRiskPackages are the package names/prefixes that make package.set
 	// immediately high-risk (kernel and security packages).
@@ -198,6 +199,19 @@ type Fleet struct {
 	// HighRiskServices are the systemd unit names/prefixes that make service.set
 	// immediately high-risk.
 	HighRiskServices []string `toml:"high_risk_services"`
+	// The kind-scoped lists below are optional and therefore absent from the
+	// required-key set: an empty list means "this kind has no high-risk
+	// object", i.e. an absent capability rather than an existing boundary that
+	// got weaker. Requiring them would force every policy.toml to invent
+	// entries just to satisfy the schema.
+	//
+	// HighRiskTasks are the systemd timer names/prefixes that make task.set
+	// immediately high-risk. Kind-scoped: a timer name never denies a service
+	// or a container target.
+	HighRiskTasks []string `toml:"high_risk_tasks"`
+	// HighRiskContainers are the container names/prefixes that make
+	// container.set immediately high-risk. Kind-scoped.
+	HighRiskContainers []string `toml:"high_risk_containers"`
 	// HighRiskAdapters are unconditionally high-risk adapters (bootc
 	// upgrade/switch/rollback).
 	HighRiskAdapters []string `toml:"high_risk_adapters"`
@@ -571,6 +585,9 @@ func Default() *Policy {
 		// TestPolicy_Fleet_DefaultMatchesRealToml). The decision table declares
 		// the high-risk surface additively only; the control plane treats any
 		// out-of-table kind as high (fail-closed).
+		// The kind-scoped task / container lists stay empty: production
+		// policy.toml does not declare them, and the consumers that do declare
+		// them carry their own policy.toml.
 		Fleet: Fleet{
 			HighRiskPackages: []string{
 				"kernel",

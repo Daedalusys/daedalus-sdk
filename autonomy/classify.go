@@ -4,16 +4,16 @@ package autonomy
 import "strings"
 
 // Classify decides the autonomy tier for the target scope. Order is fixed:
-// deny list (including machine high-risk attributes) -> domain gate ->
-// unknown-attributes gate -> user rules -> factory presets -> third-tier fallback;
-// no configuration can relax any earlier layer. auto holds only for
-// start + enabled + !running with known attributes, otherwise it downgrades to
-// confirm; factory presets and user rules are treated identically.
+// deny list (including kind-scoped names and machine high-risk attributes) ->
+// domain gate -> unknown-attributes gate -> user rules -> factory presets ->
+// third-tier fallback; no configuration can relax any earlier layer. auto holds
+// only for start + enabled + !running with known attributes, otherwise it
+// downgrades to confirm; factory presets and user rules are treated identically.
 func (c *Config) Classify(target Scope, attrs Attributes) Decision {
 	if c == nil {
 		return Decision{Tier: TierHuman, Reason: ReasonFallback}
 	}
-	if c.hitDeny(target) || attrs.HighRisk {
+	if c.hitDeny(target, attrs) || attrs.HighRisk {
 		return Decision{Tier: TierHuman, Reason: ReasonDeny}
 	}
 	// Objects outside the user domain cannot be relaxed: the runtime system
@@ -42,7 +42,11 @@ func (c *Config) Classify(target Scope, attrs Attributes) Decision {
 // segment by segment, and bare-name prefixes match by prefix (same semantics as
 // fleet high_risk_services). Malformed entries count as hits: the safety list
 // prefers over-blocking over silently failing open.
-func (c *Config) hitDeny(target Scope) bool {
+//
+// The kind-scoped list is additive. The flat Deny/DenyNames above still apply
+// to every kind; a name from DenyNamesByKind[attrs.Kind] only adds hits for
+// that kind, and an empty Kind or an unconfigured kind adds none.
+func (c *Config) hitDeny(target Scope, attrs Attributes) bool {
 	for _, raw := range c.Deny {
 		p, err := parsePattern(raw)
 		if err != nil {
@@ -53,6 +57,11 @@ func (c *Config) hitDeny(target Scope) bool {
 		}
 	}
 	for _, name := range c.DenyNames {
+		if strings.HasPrefix(target.Target, name) {
+			return true
+		}
+	}
+	for _, name := range c.DenyNamesByKind[attrs.Kind] {
 		if strings.HasPrefix(target.Target, name) {
 			return true
 		}
