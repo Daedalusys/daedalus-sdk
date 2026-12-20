@@ -52,6 +52,7 @@ daedalus-sdk/                          # module github.com/Daedalusys/daedalus-s
 | 蓝图 schema + 渲染 | `blueprint/` | jsonschema-go 预编译 + confirm_token(15 分钟过期) |
 | 观测态追加缓存 | `state/` | `state.jsonl` 行形 `StateEntry`;派生缓存,与审计链分离 |
 | 根路径解析链 | `dirs/` | state/tx 根路径统一解析 (DynamicUser 命名空间隔离) |
+| AI agent 档位表与危险名单 | `autonomy/` | 出厂预设(`podman:start:*` 为 auto,降档条件=action=start + 已启用 + 未运行 + 属性已知;`podman:stop:*` 仍 confirm)/ 严格加载 / 三档判定;kind 维度名单入口 `Attributes.Kind` + `Config.DenyNamesByKind` |
 
 ## CODE MAP
 
@@ -70,6 +71,7 @@ daedalus-sdk/                          # module github.com/Daedalusys/daedalus-s
 | `blueprint.Registry` / `blueprint.ConfirmToken` | `blueprint/registry.go` `confirm_token.go` | 蓝图加载 + 一次性消费令牌 |
 | `state.Append` / `state.StateEntry` | `state/state.go` | state.jsonl 追加;payload 序列化为 `objectmodel.ServiceState` |
 | `dirs.State` / `dirs.Tx` | `dirs/dirs.go` | state/tx 根路径解析 |
+| `autonomy.Config.Classify` / `autonomy.Default` | `autonomy/classify.go` `autonomy/config.go` | 三档判定顺序(deny → 域闸门 → 未知属性 → 用户规则 → 出厂预设 → 兜底);kind 维度名单只加不减,`Attributes.Kind` 空值或未配置的 kind 不套用任何 kind 名单 |
 
 ## CONVENTIONS
 - **注释语言(强制)**:本仓全部 `.go` 源文件、测试文件注释**必须英文**。标识符 / 字符串字面量 / API 协议字段(JSON 键 / HTTP 头 / 系统命令 / URL)保留英文。文档(`.md`)保持中文。
@@ -77,6 +79,7 @@ daedalus-sdk/                          # module github.com/Daedalusys/daedalus-s
 - **注释取舍尺子**:该留 = why(为什么这么做 / 为什么不能那么做)、证据型 why(实测日期、run id、issue 号、错误原文)、不变量(invariant);该删 = 只写 what(复述代码)、现状陈述、进度痕迹(计划编号 / 轮次 / 阶段)、精确行号引用(`foo.go:123`)、与代码矛盾或相邻文件重复。
 - **金样向量**: `audit/testdata/golden.jsonl` 是哈希链字节级参考;新增序列化模式必须重放,微秒 == 0 的 isoformat 怪癖必须保留。
 - **三点防漂移链**: `policy.toml ↔ policy.Default() ↔ shellpolicy/pathguard 常量` 任何一处修改必须同步更新另外两处,跑 `policy` 包的 drift 测试钉死。
+- **危险名单的 kind 维度**: `policy.toml [fleet].high_risk_tasks` / `high_risk_containers` 是**可选**列表(空列表 = 该 kind 没有高危对象,是新能力缺席而非既有边界被削弱,故不进 `requireList` 必填集),按 kind 生效(timer 名不会牵连 service / container);`high_risk_services` 维持扁平前缀语义,对所有 kind 生效。autonomy 侧对应 `Attributes.Kind` + `Config.DenyNamesByKind`,由消费方(tx MCP)填充,档位表文件格式(`fileConfig`)不承载该维度。
 - **Copilot 冻结副本**: `policy.ts`(在 Daedalusys `plugin/copilot/`)是 shellpolicy 的 TypeScript 冻结副本;改一侧必改另一侧,跨语言契约由 `tests/deno/shellpolicy_contract.test.ts`(在 Daedalusys 根)钉住。
 - **跨仓 dev 桥**: `daedalus-sdk/go.work.example` (`use ( . )`) 是单仓 clone 的兜底;三仓平级 clone 时由 `../daedalus-core/go.work` 解析优先于各仓 `replace` 指令。
 - **不产二进制 / 不产镜像**: 本仓只产 Go 包;无 `cmd/`、无 `bin/`、无 Dockerfile 链。打包/安装由 `daedalus-core` 的 `just plugin-pack` + 各插件仓完成。
