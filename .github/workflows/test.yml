@@ -77,7 +77,7 @@ jobs:
       - name: Set Up Go Toolchain
         # go.mod pins `go 1.25.0`; runner image may be older, pin explicitly.
         # setup-go caches go.sum; vendor/ is not committed, first build uses module proxy.
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.25.x'
           # This job is triggered by pull_request → disable module cache explicitly: cache
