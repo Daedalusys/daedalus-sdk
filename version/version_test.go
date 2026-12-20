@@ -15,7 +15,7 @@ import (
 // release.yml comparison only runs on tag push, so a missed constant bump would wait
 // until the tag blows up; this assertion turns pre-release CI red immediately.
 func TestVersionConstantPinsReleaseTarget(t *testing.T) {
-	const want = "0.8.0"
+	const want = "0.8.1"
 	if Version != want {
 		t.Errorf("version.Version=%q,期望 %q", Version, want)
 	}

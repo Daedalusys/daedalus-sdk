@@ -144,3 +144,14 @@ jobs:
         run: |
           bash daedalus-core/tests/ci/comment-language.sh --selftest
           bash daedalus-core/tests/ci/comment-language.sh --only daedalus-sdk
+
+      - name: Structure hygiene gate (selftest + single-repo self-scan)
+        # Same single-repo self-scan shape as the comment-language gate: the
+        # four-repo gate in core's CI sees this repo only at its pinned release
+        # tag, so a file over the line ceiling on main would pass PR review and
+        # only turn red after the next SDK release + core pin bump. The gate
+        # version is the same pinned core commit as the step above.
+        shell: bash
+        run: |
+          bash daedalus-core/tests/ci/structure-hygiene.sh --selftest
+          bash daedalus-core/tests/ci/structure-hygiene.sh --only daedalus-sdk
