@@ -181,14 +181,12 @@ type DiskClean struct {
 	OldKernelDirPattern string   `toml:"old_kernel_dir_pattern"`
 }
 
-// Fleet corresponds to the TOML [fleet] table: cross-host Plan risk defaults
-// and scheduling parameters. This table is the single source of truth for the
-// control plane's risk classification (kernel/security packages, sensitive
-// paths, critical systemd units, bootc adapters); an intent is classified
-// low/high from it, and **anything undecidable folds to high** (fail-closed).
-// Human review may explicitly promote low to high, never the reverse. The
-// keys of this table and policy.Default() are pinned by the three-point drift
-// test.
+// Fleet is the TOML [fleet] table: cross-host Plan risk defaults and
+// scheduling parameters, and the single source of truth for the control
+// plane's risk classification (kernel/security packages, sensitive paths,
+// critical systemd units, bootc adapters; anything undecidable folds to
+// high, fail-closed). Human review may promote low to high, never the
+// reverse; these keys and policy.Default() are drift-pinned.
 type Fleet struct {
 	// HighRiskPackages are the package names/prefixes that make package.set
 	// immediately high-risk (kernel and security packages).
@@ -199,18 +197,13 @@ type Fleet struct {
 	// HighRiskServices are the systemd unit names/prefixes that make service.set
 	// immediately high-risk.
 	HighRiskServices []string `toml:"high_risk_services"`
-	// The kind-scoped lists below are optional and therefore absent from the
-	// required-key set: an empty list means "this kind has no high-risk
-	// object", i.e. an absent capability rather than an existing boundary that
-	// got weaker. Requiring them would force every policy.toml to invent
-	// entries just to satisfy the schema.
-	//
-	// HighRiskTasks are the systemd timer names/prefixes that make task.set
-	// immediately high-risk. Kind-scoped: a timer name never denies a service
-	// or a container target.
-	HighRiskTasks []string `toml:"high_risk_tasks"`
-	// HighRiskContainers are the container names/prefixes that make
-	// container.set immediately high-risk. Kind-scoped.
+	// HighRiskTasks (systemd timer names) and HighRiskContainers (container
+	// names) make task.set / container.set immediately high-risk; kind-scoped
+	// (a timer name never denies a service or container target, and vice
+	// versa) and optional (not in the required-key set: an empty list means
+	// "no high-risk object for this kind", an absent capability, not a
+	// weakened boundary).
+	HighRiskTasks      []string `toml:"high_risk_tasks"`
 	HighRiskContainers []string `toml:"high_risk_containers"`
 	// HighRiskAdapters are unconditionally high-risk adapters (bootc
 	// upgrade/switch/rollback).
@@ -581,13 +574,9 @@ func Default() *Policy {
 			},
 		},
 		// Fleet risk defaults: verbatim identical to the [fleet] section of
-		// production policy.toml (pinned by
-		// TestPolicy_Fleet_DefaultMatchesRealToml). The decision table declares
-		// the high-risk surface additively only; the control plane treats any
-		// out-of-table kind as high (fail-closed).
-		// The kind-scoped task / container lists stay empty: production
-		// policy.toml does not declare them, and the consumers that do declare
-		// them carry their own policy.toml.
+		// production policy.toml (pinned by TestPolicy_Fleet_DefaultMatchesRealToml).
+		// Kind-scoped task/container lists stay empty: production policy.toml
+		// does not declare them (declaring consumers carry their own).
 		Fleet: Fleet{
 			HighRiskPackages: []string{
 				"kernel",
