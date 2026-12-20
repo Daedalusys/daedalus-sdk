@@ -16,10 +16,13 @@
 name: SDK Test
 on:
   pull_request:
-    # Inverted allowlist: only pure docs are ignored; any other path change triggers CI.
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
+    # Deliberately no paths-ignore: main's required status check pins the job
+    # name "Test (go vet / go test / drift)". If a docs-only PR were filtered
+    # out by paths, that check would have no source and the merge gate would
+    # hang at Expected (PR #84 failed exactly this way changing only
+    # AGENTS.md). The protection rule also has strict=true +
+    # enforce_admins=true, leaving no wiggle room. Same shape as the
+    # daedalus-plugins repo, which hit this in PR #64.
   push:
     paths-ignore:
       - '**/*.md'
