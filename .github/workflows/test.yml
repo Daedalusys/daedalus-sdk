@@ -32,9 +32,11 @@ on:
     # enforce_admins=true, leaving no wiggle room. Same shape as the
     # daedalus-plugins repo, which hit this in PR #64.
   push:
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
+    # No paths-ignore: a docs-only push to main still runs the checks, so every
+    # commit on main has a CI verdict instead of being silently filtered out.
+    # (PR #84 showed the PR-side hazard of paths filtering: the required check
+    # has no source and the merge gate hangs at Expected.) Same shape as the
+    # daedalus-plugins repo.
   workflow_dispatch:
 
 # Concurrency: one run per ref+workflow at a time; newer pushes auto-cancel old runs.
