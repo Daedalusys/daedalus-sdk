@@ -3,16 +3,24 @@
 #
 # Responsibilities: go vet + go test (including the 3-point drift test: policy.toml ↔
 # policy.Default() ↔ objectmodel constants) + cross-repo layout drift gate (rejects module
-# paths containing daedalus-os).
+# paths containing daedalus-os) + the comment-language gate (single-repo self-scan).
 #
 # Note: the testdata drift gate (production policy.toml ↔ SDK testdata copy) is not in
-# this repo — the SDK repo's standalone CI has no sibling daedalus-core checkout, so the
-# diff cannot run; that gate lives in the core repo's build.yml (core has a sibling SDK
-# checkout + production policy.toml; reviewed in Oracle Issue 3 fix). Similarly the plugin
-# package's TestValidate_OfficialPluginManifests reads ../../daedalus-plugins and
-# ../../daedalus-core, and Actions forbids checkouts escaping GITHUB_WORKSPACE → it
-# explicitly skips in this repo's CI; the real execution point is the core repo build.yml's
-# "Official manifest cross-repo gate" (three repos checked out side by side).
+# this repo — the SDK repo's standalone CI has no sibling daedalus-core checkout of the
+# production tree, so the diff cannot run; that gate lives in the core repo's build.yml
+# (core has a sibling SDK checkout + production policy.toml; reviewed in Oracle Issue 3
+# fix). Similarly the plugin package's TestValidate_OfficialPluginManifests reads
+# ../../daedalus-plugins and ../../daedalus-core, and Actions forbids checkouts escaping
+# GITHUB_WORKSPACE → it explicitly skips in this repo's CI; the real execution point is
+# the core repo build.yml's "Official manifest cross-repo gate" (three repos checked out
+# side by side).
+#
+# The one core checkout this job does (pinned commit, below) exists only as the source
+# of the comment-language gate. The four-repo gate in core's CI scans the SDK at its
+# pinned release tag, so a Chinese comment on SDK main would turn nothing red until the
+# next SDK release + core pin bump, and this repo's own PR was never blocked by it. The
+# self-scan closes that gap: the failure lands in the repo that can fix it, and the gate
+# version stays pinned instead of following core's main.
 name: SDK Test
 on:
   pull_request:
@@ -38,6 +46,15 @@ concurrency:
 permissions:
   contents: read
 
+# The comment-language gate lives in daedalus-core. Pin it to one commit — not a
+# branch, not a tag: the gate version must be auditable, and a floating ref would
+# let this job's verdict change without any change in this repo. Bump this line
+# when the gate script itself changes (the gate has its own --selftest, run
+# below, so a pinned-but-broken gate version fails loudly instead of silently
+# going green).
+env:
+  CORE_GATE_SHA: "1c33f26e193250e8290891a6ef34b22e010b6096"
+
 jobs:
   test:
     name: Test (go vet / go test / drift)
@@ -49,6 +66,12 @@ jobs:
           # No step in this job relies on credentials from .git/config http.extraheader
           # (go vet / go test / grep need none), so no token survives across steps.
           persist-credentials: false
+          # Checked out into a subdirectory: the comment-language gate expects the
+          # four-repo layout (<root>/<repo>) and scans <root>/daedalus-sdk. Keeping
+          # the SDK tree at the workspace root would make the gate's root point at
+          # the wrong place, and would let the core checkout below be scanned as
+          # if it were SDK source.
+          path: daedalus-sdk
       - name: Set Up Go Toolchain
         # go.mod pins `go 1.25.0`; runner image may be older, pin explicitly.
         # setup-go caches go.sum; vendor/ is not committed, first build uses module proxy.
@@ -60,7 +83,7 @@ jobs:
           # branches (measured: this repo already had setup-go entries written by
           # refs/pull/36/merge), which is the read side of cache poisoning.
           cache: false
-          cache-dependency-path: go.sum
+          cache-dependency-path: daedalus-sdk/go.sum
 
       - name: GoReleaser config check
         # release.yml runs only on tag push; nobody reads .goreleaser.yml on PRs — a
@@ -72,25 +95,50 @@ jobs:
           distribution: goreleaser
           version: 'v2.20.2'
           args: check
+          workdir: daedalus-sdk
 
       - name: Go Vet
         # Static checks: unused imports / suspicious constructs etc.
         shell: bash
+        working-directory: daedalus-sdk
         run: go vet ./...
 
       - name: Go Test (含 3 点漂移测试)
         # Full unit tests, including policy/objectmodel's 3-point drift test (policy.toml ↔
         # policy.Default() ↔ objectmodel constants, three-point anti-drift chain).
         shell: bash
+        working-directory: daedalus-sdk
         run: go test ./...
 
       - name: Cross-repo layout drift gate
         # Cross-repo layout drift gate: rejects module paths containing daedalus-os (old
         # prefix; after repo split must be github.com/Daedalusys/...). Scans go.mod and all .go files.
         shell: bash
+        working-directory: daedalus-sdk
         run: |
           if grep -rn "daedalus-os" --include="*.go" --include="go.mod" . 2>/dev/null | grep -v "^\./\.git"; then
             echo "FAIL: 检测到旧 module 前缀 daedalus-os(应为 github.com/Daedalusys/...)" >&2
             exit 1
           fi
           echo "OK: 无 daedalus-os 残留"
+
+      - name: Checkout daedalus-core (comment-language gate source, pinned commit)
+        # The gate script lives in daedalus-core; this checkout is its source only
+        # (the core tree is not scanned: the gate runs with --only daedalus-sdk).
+        # persist-credentials: false — no step here uses a token from .git/config.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: Daedalusys/daedalus-core
+          path: daedalus-core
+          ref: ${{ env.CORE_GATE_SHA }}
+
+      - name: Comment language gate (selftest + single-repo self-scan)
+        # --selftest first: a pinned gate version that no longer proves itself must
+        # fail loudly rather than silently pass. Then the real scan: --only
+        # daedalus-sdk scans this repo alone (the allowlist key space stays
+        # <repo>/<path>, so the pinned core allowlist applies unchanged).
+        shell: bash
+        run: |
+          bash daedalus-core/tests/ci/comment-language.sh --selftest
+          bash daedalus-core/tests/ci/comment-language.sh --only daedalus-sdk
