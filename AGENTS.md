@@ -73,6 +73,7 @@ daedalus-sdk/                          # module github.com/Daedalusys/daedalus-s
 
 ## CONVENTIONS
 - **注释语言(强制)**:本仓全部 `.go` 源文件、测试文件注释**必须英文**。标识符 / 字符串字面量 / API 协议字段(JSON 键 / HTTP 头 / 系统命令 / URL)保留英文。文档(`.md`)保持中文。
+- **注释门禁**:由 `daedalus-core` 仓的 `tests/ci/comment-language.sh` 统一守四仓(扫 `.go`/`.sh`/`.ts`/`.yml` 的注释行)。允许清单已清零(`BASELINE_MAX=0`),四仓任一处出现中文注释即红;heredoc 体、跨行引号字符串与字符串字面量里的文本不算注释,不受约束。
 - **注释取舍尺子**:该留 = why(为什么这么做 / 为什么不能那么做)、证据型 why(实测日期、run id、issue 号、错误原文)、不变量(invariant);该删 = 只写 what(复述代码)、现状陈述、进度痕迹(计划编号 / 轮次 / 阶段)、精确行号引用(`foo.go:123`)、与代码矛盾或相邻文件重复。
 - **金样向量**: `audit/testdata/golden.jsonl` 是哈希链字节级参考;新增序列化模式必须重放,微秒 == 0 的 isoformat 怪癖必须保留。
 - **三点防漂移链**: `policy.toml ↔ policy.Default() ↔ shellpolicy/pathguard 常量` 任何一处修改必须同步更新另外两处,跑 `policy` 包的 drift 测试钉死。
