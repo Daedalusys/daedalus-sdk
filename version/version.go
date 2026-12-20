@@ -2,4 +2,4 @@
 package version
 
 // Version is the semver version, incremented uniformly by the release process; core and plugins binaries self-report it.
-const Version = "0.6.0"
+const Version = "0.7.0"
