@@ -3,7 +3,7 @@
 ## Overview
 
 daedalus-sdk 是 Daedalus 的公开 contract 仓,对应四层结构中的 SDK 层。
-仓内 16 个顶级 Go 包承载对象模型、安全策略、哈希链审计、JSONL 状态缓存与
+仓内 21 个顶级 Go 包承载对象模型、安全策略、哈希链审计、JSONL 状态缓存与
 Provider/Slot 契约,是 `daedalus-core` 与 `daedalus-plugins` 共享的类型与规则层。
 本仓没有 `main.go`,不产二进制、不产镜像,只产 Go 包:消费方经 `go.mod` 的
 `replace` 指令引用,三仓平级 clone 时由 `../daedalus-core/go.work` 解析优先。
@@ -31,6 +31,7 @@ Go 编译器的"同模块限可见"防护随之失效。安全边界因此从编
 | `slot` | Provider/Slot vocabulary (Swappability levels),共享 Level 枚举 | sdk (`secretprovider`, `memoryprovider`);core/plugins 暂无消费者 |
 | `secretprovider` | SecretProvider contract (`secret://` references),引用不持明文 | 暂无消费者(契约缝,接线归装配构造期) |
 | `memoryprovider` | MemoryProvider contract (cross-session memory),scope 封闭枚举 + TTL | 暂无消费者(契约缝,接线归装配构造期) |
+| `sandbox` | Landlock self-sandbox (rule parsing, ABI tiering, tsync/reexec enforcement) | 暂无消费者(机制就位,cap 接入另起计划) |
 
 > **Consumers 列的口径与重算方式**:只统计非 `*_test.go` 的 import;测试引用不计,
 > 否则会出现 policy↔shellpolicy 这类由 `*_test.go` 造成的假依赖。重算:
@@ -52,6 +53,7 @@ Go 编译器的"同模块限可见"防护随之失效。安全边界因此从编
 | `plugin` | `objectmodel` | manifest 校验引用 `Kind` 与 spec/status 信封 |
 | `secretprovider` | `slot` | 用 `slot.Level` 声明自身 Swappability |
 | `memoryprovider` | `slot` | 同上 |
+| `sandbox` | (无) | 只依赖标准库 + `golang.org/x/sys/unix`;不 import 仓内任何包 |
 
 其余包(`audit`、`policy`、`pathguard`、`objectmodel`、`dirs`、`slot`、
 `blueprint`、`sysinfo`、`pkgquery`、`version`、`i18n`)在仓内互不依赖,
@@ -68,7 +70,12 @@ policy       ──>  shellpolicy       slot  ──>  secretprovider / memorypr
 ## Security Surface
 
 SDK 只定义规则,不强制规则。运行时强制归消费方进程的 systemd drop-in
-(`DynamicUser=yes` / `ProtectSystem=strict` / landlock + seccomp)。
+(`DynamicUser=yes` / `ProtectSystem=strict` / 挂载命名空间隔离 + seccomp;drop-in 文件名 `landlock.conf` 是历史名,不含 `Landlock=` 指令)。
+
+`sandbox/` 是仓内**第一个会施加约束**的包:它改变的是**消费方进程**的运行时可见面
+(路径白名单),不改变 SDK 作为「契约/规则层」的定位。它只约束调用方进程自己,
+不做策略判定、不读 `policy.toml`、不替代 systemd drop-in。规则集一旦施加不可撤销
+⇒ 必须一次给全。
 
 ### Object Model
 

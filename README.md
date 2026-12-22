@@ -1,6 +1,6 @@
 # daedalus-sdk — Daedalus SDK 仓根
 
-四层结构(决策 23/24 + 25)中的 **SDK 层**:14 个安全核心包 + slot 词汇包 +
+四层结构(决策 23/24 + 25)中的 **SDK 层**:15 个安全核心包 + slot 词汇包 +
 SecretProvider/MemoryProvider 契约包(daedalus-sdk#2 填实)+ 3 个 Provider/Slot 占位目录,
 独立 Go 模块(`module github.com/Daedalusys/daedalus-sdk`),独立仓根。
 SDK 包由 `daedalus-core/` 与 `daedalus-plugins/` 经 `replace` 指令本地引用
@@ -10,7 +10,7 @@ SDK 包由 `daedalus-core/` 与 `daedalus-plugins/` 经 `replace` 指令本地�
 > "同模块限可见"防护,任何模块都可 import。威胁模型见下方
 > 「Security surface / threat model」段——这是有意的 trade-off,不是疏漏。
 
-## 包索引(14 个安全核心包)
+## 包索引(15 个安全核心包)
 
 | 包 | 职责 | 消费方 |
 |----|------|--------|
@@ -28,6 +28,7 @@ SDK 包由 `daedalus-core/` 与 `daedalus-plugins/` 经 `replace` 指令本地�
 | `autonomy/` | AI agent 受控变更的档位表(作用域寻址、严格加载、出厂预设、三档判定) | `grant/`(本仓) |
 | `grant/` | 变更条子的严格解析、签发者授权判定、用量记账 | — |
 | `pending/` | 第三档人工闸门的跨仓线上契约(待办/批准形状、严格解析、id 派生、argv 指纹) | `daedalus-core/cmd/daedalus-tx`、`daedalus-plugins/tx` |
+| `sandbox/` | Landlock 自加约束(规则解析 / ABI 分档 / tsync+reexec 施加 / 约束自检) | 能力服务器(待接入) |
 
 **附加包(todo 6 编排器裁决迁入)**:`state/`(state.jsonl 追加式观测缓存)与
 `dirs/`(state/tx 根路径统一解析链)因 Go internal 跨模块规则随 service 插件迁入本仓,
@@ -73,7 +74,7 @@ issue #46 C3 拍板,等各自议题落地再填实):
 - `systemd DynamicUser=yes`:隔离进程命名空间,SDK 包运行在无特权动态用户下;
 - `ProtectSystem=strict`(等价 `ReadOnlyPaths=/opt/daedalus/shared/policy.toml`):
   策略文件对运行时只读,进程无法改写自身策略;
-- Landlock/seccomp drop-in(`daedalus-*.service.d/landlock.conf`):
+- seccomp/hardening drop-in(`daedalus-*.service.d/landlock.conf`;文件名是历史名,**不含** `Landlock=` 指令):
   `SystemCallFilter=@system-service ~@privileged ~@resources ~@obsolete` +
   `MemoryDenyWriteExecute=yes` 等,限制 syscall 面。
 
