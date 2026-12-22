@@ -122,14 +122,17 @@ type Entry struct {
 	Args          *Value // nil is treated as {}
 	Outcome       string // "" is treated as "success"
 	PolicyVersion string // "" is treated as DefaultPolicyVersion
-	LogPath       string // "" is treated as DefaultLogPath()
+	LogPath       string // "" is resolved via ResolveLogPath(); a non-empty value is used verbatim
 	TxID          string // transaction ID; non-empty triggers the conditional emission and hash extension
 	TxStep        int    // step number within the tx (meaningful only when TxID is non-empty; begin=0)
 	TxPrevHash    string // entry_hash of the previous step in the same tx (persisted and hashed only when TxID is non-empty)
 }
 
 // LogAudit appends one hash-chained audit entry, equivalent to audit-log.py's
-// log_audit.
+// log_audit. An empty Entry.LogPath is resolved by ResolveLogPath (env
+// override verbatim, otherwise the system path with a per-user fallback when
+// the system path is not writable; the fallback decision is cached per
+// process).
 //
 // Concurrency protocol: open (a+, i.e. O_RDWR|O_CREATE|O_APPEND) → flock(LOCK_EX)
 // → read the tail line's prev_hash → write the line → flush → LOCK_UN (released
@@ -137,6 +140,11 @@ type Entry struct {
 // matching Python's fcntl.flock(f.fileno(), LOCK_EX), so it excludes external
 // Python writers and keeps chain computation race-free.
 func LogAudit(e Entry) (*Record, error) {
+	return logAudit(e, processPathResolver)
+}
+
+// logAudit is LogAudit with an injected path resolver.
+func logAudit(e Entry, r *auditPathResolver) (*Record, error) {
 	if e.Args == nil {
 		e.Args = NewObject()
 	}
@@ -147,7 +155,11 @@ func LogAudit(e Entry) (*Record, error) {
 		e.PolicyVersion = DefaultPolicyVersion
 	}
 	if e.LogPath == "" {
-		e.LogPath = DefaultLogPath()
+		resolved, err := r.resolve()
+		if err != nil {
+			return nil, err
+		}
+		e.LogPath = resolved
 	}
 
 	// Create the directory best-effort if absent; failures are ignored silently
