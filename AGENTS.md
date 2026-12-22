@@ -6,7 +6,7 @@
 
 ## OVERVIEW
 Daedalus SDK 仓根 = 四层结构中的 **SDK 层**(决策 23/24 + 25)。
-14 个安全核心包(11 个从 `daedalus-core/internal/` 迁出)+ slot 词汇包 +
+15 个安全核心包(11 个从 `daedalus-core/internal/` 迁出)+ slot 词汇包 +
 SecretProvider/MemoryProvider contract 包(daedalus-sdk#2 填实)+ 3 个 Provider/Slot 占位目录 +
 2 个编排器裁决迁入包(`state/` `dirs/`)。**公开 contract 仓**:包是顶级包,可被外部模块 import;
 失去 Go 编译器"同模块限可见"防护,威胁模型见下段。
@@ -20,6 +20,7 @@ daedalus-sdk/                          # module github.com/Daedalusys/daedalus-s
 ├── autonomy/      # AI agent 受控变更的档位表 (作用域寻址 / 严格加载 / 出厂预设 / 三档判定)
 ├── grant/         # 变更条子的严格解析 / 签发者授权判定 / 用量记账 (单向依赖 autonomy)
 ├── pending/       # 第三档人工闸门的跨仓线上契约 (待办/批准形状 / 严格解析 / id 派生 / argv 指纹)
+├── sandbox/       # Landlock 自加约束(能力服务器启动时给自己套路径约束)
 ├── pathguard/     # fs 路径校验 (读 ValidatePath + 写二档 ValidateWritePath)
 ├── shellpolicy/   # 16 命令 / 4 bin 目录 / 路径规则权威实现
 ├── pkgquery/      # dnf/rpm 只读查询 (rpm 优先 / dnf repoquery 兜底)
@@ -53,6 +54,7 @@ daedalus-sdk/                          # module github.com/Daedalusys/daedalus-s
 | 观测态追加缓存 | `state/` | `state.jsonl` 行形 `StateEntry`;派生缓存,与审计链分离 |
 | 根路径解析链 | `dirs/` | state/tx 根路径统一解析 (DynamicUser 命名空间隔离) |
 | AI agent 档位表与危险名单 | `autonomy/` | 出厂预设(`podman:start:*` 为 auto,降档条件=action=start + 已启用 + 未运行 + 属性已知;`podman:stop:*` 仍 confirm)/ 严格加载 / 三档判定;kind 维度名单入口 `Attributes.Kind` + `Config.DenyNamesByKind` |
+| Landlock 自加约束机制 | `sandbox/` | 规则解析 / ABI 分档(tsync vs reexec) / 施加 / 约束自检;Linux-only;只约束**调用进程** |
 
 ## CODE MAP
 
@@ -72,6 +74,7 @@ daedalus-sdk/                          # module github.com/Daedalusys/daedalus-s
 | `state.Append` / `state.StateEntry` | `state/state.go` | state.jsonl 追加;payload 序列化为 `objectmodel.ServiceState` |
 | `dirs.State` / `dirs.Tx` | `dirs/dirs.go` | state/tx 根路径解析 |
 | `autonomy.Config.Classify` / `autonomy.Default` | `autonomy/classify.go` `autonomy/config.go` | 三档判定顺序(deny → 域闸门 → 未知属性 → 用户规则 → 出厂预设 → 兜底);kind 维度名单只加不减,`Attributes.Kind` 空值或未配置的 kind 不套用任何 kind 名单 |
+| `sandbox.Apply` / `sandbox.Enforced` | `sandbox/sandbox.go` `sandbox/marker.go` | 能力服务器启动时套内核级路径约束;`reexec` 用「标记 + 行为级自检」防伪造标记绕过 |
 
 ## CONVENTIONS
 - **注释语言(强制)**:本仓全部 `.go` 源文件、测试文件注释**必须英文**。标识符 / 字符串字面量 / API 协议字段(JSON 键 / HTTP 头 / 系统命令 / URL)保留英文。文档(`.md`)保持中文。
@@ -107,7 +110,7 @@ daedalus-sdk/                          # module github.com/Daedalusys/daedalus-s
 - **NEVER** 让 SDK 包暴露 `internal/` 防护(已迁出的包就是公开面,不要再加 `internal/` 子目录)。
 - **NEVER** 在 Provider/Slot 占位目录(`modelprovider/` 等剩余 3 个)写 Go 代码 — sdk#2 已填实 `slot/` `secretprovider/` `memoryprovider/` 契约;其余等各自 issue 落地,空目录 + README 仍是其合法形态。
 - **NEVER** 在 `secretprovider/` / `memoryprovider/` 写 provider 实现、注册表或装配逻辑 — 契约缝·零运行时(镜像 `internal/controller` 先例);实现与接线归消费方 cmd/daemon 构造期。
-- **NEVER** 在 SDK 包内做运行时防护(防越界 / 防绕过)— 那是 core 仓 systemd drop-in 的职责;SDK 只定义规则,不强制规则。
+- **NEVER** 在 `sandbox/` 之外的 SDK 包内做运行时防护(防越界 / 防绕过)— 那是 core 仓 systemd drop-in 的职责;SDK 只定义规则,不强制规则。`sandbox/` 是**唯一例外**:它约束的是**调用方进程自己**(cap 启动时自加约束),不做策略判定、不读 `policy.toml`、不替代 systemd drop-in。
 
 ## COMMANDS
 ```bash
